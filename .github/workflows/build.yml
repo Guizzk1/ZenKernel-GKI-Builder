@@ -59,7 +59,7 @@ on:
 
 jobs:
   build-gki:
-    name: Android 12 GKI 5.10 LTS (Normal)
+    name: Android 12 GKI 5.10 (${{ inputs.os_patch_level }}) (Normal)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     outputs:
@@ -252,13 +252,15 @@ jobs:
 
       - name: Create final ZenKernel ZIP
         id: package
+        env:
+          OS_PATCH_LEVEL: ${{ inputs.os_patch_level }}
         shell: bash
         working-directory: ${{ github.workspace }}
         run: |
           set -euo pipefail
 
           susfs_file_version="${SUSFS_VERSION#v}"
-          zip_name="ZenKernel-${KERNEL_REAL}-android12-lts-KSUN${KSU_VERSION}-SUSFS${susfs_file_version}.zip"
+          zip_name="ZenKernel-${KERNEL_REAL}-android12-${OS_PATCH_LEVEL}-KSUN${KSU_VERSION}-SUSFS${susfs_file_version}.zip"
           zip_path="${GITHUB_WORKSPACE}/${zip_name}"
 
           [ -f "AnyKernel3/Image" ] || {
