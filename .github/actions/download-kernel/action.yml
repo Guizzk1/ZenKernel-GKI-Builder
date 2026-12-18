@@ -34,8 +34,12 @@ runs:
         set -euo pipefail
 
         VERSION="${{ inputs.version }}"
-        [ "$VERSION" = android12-5.10 ] && [ "${{ inputs.os_patch_level }}" = lts ] || {
-          echo "ERROR: only Android 12 / 5.10 LTS is supported." >&2
+        [ "$VERSION" = android12-5.10 ] || {
+          echo "ERROR: only Android 12 / 5.10 is supported." >&2
+          exit 1
+        }
+        [[ "${{ inputs.os_patch_level }}" =~ ^[0-9]{4}-[0-9]{2}$ ]] || {
+          echo "ERROR: os_patch_level must be a dated release branch (YYYY-MM)." >&2
           exit 1
         }
         ANDROID_PART="${VERSION%%-*}"
