@@ -2,7 +2,7 @@
   "version": "android12-5.10",
   "include": [
     {
-      "date": "lts"
+      "date": "2026-10"
     }
   ]
 }

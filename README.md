@@ -8,10 +8,9 @@ o `Image` ARM64 e o empacota com o instalador
 
 ## Alvo
 
-- Android 12 GKI
-- Kernel 5.10 LTS
-- Fontes: `kernel/common`, branch `android12-5.10-lts`, com o manifest
-  `common-android12-5.10-lts` e seu toolchain oficial
+- Android 12 GKI oficial mais recente
+- Kernel 5.10.269, branch de release `android12-5.10-2026-10`
+- Fontes: `kernel/common`, com o manifest oficial `common-android12-5.10-2026-10`
 - Variante normal, com verificação padrão de compatibilidade dos módulos
 
 ## Recursos
@@ -37,26 +36,25 @@ O resumo registra os commits efetivamente usados, inclusive o do SUSFS.
 Pull requests que alteram `.github/` também executam a compilação, sem publicar
 uma release.
 
-Fontes verificadas em 6 de outubro de 2026:
+Fontes verificadas em 17 de dezembro de 2026:
 
-| Componente | Versão | Commit |
-| --- | --- | --- |
-| Android 12 / 5.10 LTS | 5.10.269 | `d83b86f268065fd1d8d2f13aadfefe765bed86e3` |
-| pershoot KernelSU Next (`dev-susfs`) | v3.4.0 / 33331 | `feb0f83ba1ec6e7271c3cee98147ded22188b7ef` |
-| SUSFS (`gki-android12-5.10`) | v2.3.0 | `9892175b4acec7ee844e113b8d02c0f4d12cdfac` |
+| Componente | Versão / referência |
+| --- | --- |
+| Android 12 GKI 5.10 | 5.10.269, branch `android12-5.10-2026-10` (respin mais recente: 26 nov 2026) |
+| pershoot KernelSU Next | HEAD atual de `dev-susfs`; SHA exato registrado em cada build |
+| SUSFS | v2.4.0, branch `gki-android12-5.10`; SHA exato registrado em cada build |
 
-Esses números documentam as fontes verificadas; não fixam versões futuras.
-O build completo com o toolchain oficial passou, incluindo a comparação de
-KMI e da lista de módulos, a verificação dos recursos na `.config` e o teste
-de integridade do ZIP gerado. A execução de um build não verifica o boot
-no aparelho.
+O workflow acompanha o HEAD dessas branches e registra os commits realmente
+usados. O build automatizado valida a compilação, a configuração `.config`,
+o `kernelrelease` e o ZIP gerado. A compilação não verifica o
+boot no aparelho.
 
 ## Saída
 
 Cada build publica somente um ZIP flashável no formato:
 
 ```text
-ZenKernel-<versão-real>-android12-lts-KSUN<versão>-SUSFS<versão>.zip
+ZenKernel-<versão-real>-android12-<AAAA-MM>-KSUN<versão>-SUSFS<versão>.zip
 ```
 
 A versão real é lida de `kernel/common/Makefile`, e o resumo registra o
