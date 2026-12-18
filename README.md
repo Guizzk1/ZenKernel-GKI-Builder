@@ -46,7 +46,7 @@ Fontes verificadas em 17 de dezembro de 2026:
 
 O workflow acompanha o HEAD dessas branches e registra os commits realmente
 usados. O build automatizado valida a compilação, a configuração `.config`,
-a compatibilidade dos módulos e o ZIP gerado. A compilação não verifica o
+o `kernelrelease` e o ZIP gerado. A compilação não verifica o
 boot no aparelho.
 
 ## Saída
@@ -54,7 +54,7 @@ boot no aparelho.
 Cada build publica somente um ZIP flashável no formato:
 
 ```text
-ZenKernel-<versão-real>-android12-lts-KSUN<versão>-SUSFS<versão>.zip
+ZenKernel-<versão-real>-android12-<AAAA-MM>-KSUN<versão>-SUSFS<versão>.zip
 ```
 
 A versão real é lida de `kernel/common/Makefile`, e o resumo registra o
