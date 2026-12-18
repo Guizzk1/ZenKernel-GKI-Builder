@@ -33,7 +33,7 @@ on:
 
 jobs:
   build-android12-5-10:
-    name: Android 12 GKI 5.10 LTS
+    name: Android 12 GKI 5.10
     uses: ./.github/workflows/prepare.yml
     with:
       config_file: .github/config/android12-5.10.json
