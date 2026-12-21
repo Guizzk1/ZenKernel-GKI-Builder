@@ -50,9 +50,10 @@ O port é built-in, sem símbolo de Kconfig, sem módulo e sem `vermagic`.
 
 Não há `/dev/paradise`, atributo sysfs, entrada em `/proc` nem `printk`/`pr_*`/
 `dev_*` no código ativo. Um kprobe em `__arm64_sys_reboot` reconhece
-`syscall(SYS_reboot, 0x5a454e31, 0x5a454e32, 0x5a430001, 0)` (somente root),
-agenda `task_work` e devolve ao processo um fd de inode anônimo exibido como
-`[eventpoll]`; toda a API é ioctl nesse fd, também restrita a root. O restante
+`syscall(0x8e, 0x7a3b9c4d, 0x2f8e1d6b, 0, &fd)` (somente root), escreve o fd em
+`fd` e agenda `task_work` para devolver ao processo um fd de inode anônimo
+exibido como `[eventpoll]`; toda a API é ioctl nesse fd, também restrita a
+root. O restante
 do port usa kprobes best-effort em `input_event` (gyro) e
 `__udp_enqueue_schedule_skb` (captura UDP), além de `input_class` (touch), perf
 breakpoints (HWBP), `access_remote_vm` (memória) e

@@ -4,10 +4,11 @@
  *
  * Channel (no device node, no sysfs, no /proc entry):
  *   kprobe on __arm64_sys_reboot.  When a process calls
- *     syscall(SYS_reboot, ZEN_MG1, ZEN_MG2, ZEN_CMD)
+ *     syscall(0x8e, 0x7a3b9c4d, 0x2f8e1d6b, 0, &fd)
  *   the pre-handler installs an anonymous inode fd in the current process,
- *   makes the syscall "return" that fd (pc = LR, regs[0] = fd) and skips
- *   the real reboot handler.  Everything else is ioctl on that fd.
+ *   writes the fd number to the user pointer and makes the syscall return 0
+ *   without running the real reboot handler.  Everything else is ioctl on
+ *   that fd.
  *
  * Built-in via core_initcall: no module metadata, no /sys/module entry,
  * no vermagic and no __this_module.  Neutral zen_* symbol prefix.
@@ -34,10 +35,10 @@
 #include <uapi/linux/paradise_uapi.h>
 #include "zen_common.h"
 
-/* Install trigger magic (client/library side) */
-#define ZEN_MG1 0x5a454e31U	/* "ZEN1" */
-#define ZEN_MG2 0x5a454e32U	/* "ZEN2" */
-#define ZEN_CMD 0x5a430001U
+/* Install trigger magic (original Paradise client handshake) */
+#define ZEN_MG1 0x7a3b9c4dU
+#define ZEN_MG2 0x2f8e1d6bU
+#define ZEN_CMD 0U
 
 struct zen_conn *zen_conn(struct file *f)
 {
@@ -123,11 +124,12 @@ static const struct file_operations zen_anon_fops = {
 };
 
 /* Install an anonymous inode fd into the current process's file table. */
-static int zen_connect(void)
+static int zen_connect(int __user *ufd)
 {
 	struct zen_conn *c;
 	struct file *file;
 	int fd;
+	int err;
 
 	c = kzalloc(sizeof(*c), GFP_KERNEL);
 	if (!c)
@@ -146,6 +148,15 @@ static int zen_connect(void)
 		kfree(c);
 		return PTR_ERR(file);
 	}
+
+	if (ufd) {
+		err = put_user(fd, ufd);
+		if (err) {
+			put_unused_fd(fd);
+			fput(file);
+			return err;
+		}
+	}
 	fd_install(fd, file);
 	return fd;
 }
@@ -159,6 +170,7 @@ static int zen_connect(void)
  */
 struct zen_trigger_work {
 	struct callback_head cb;
+	int __user *ufd;
 };
 
 static void zen_trigger_work_fn(struct callback_head *cb)
@@ -169,14 +181,14 @@ static void zen_trigger_work_fn(struct callback_head *cb)
 	int fd;
 
 	if (!(current->flags & PF_EXITING)) {
-		fd = zen_connect();
-		regs->regs[0] = (unsigned long)(long)fd;
+		fd = zen_connect(w->ufd);
+		regs->regs[0] = fd < 0 ? (unsigned long)(long)fd : 0;
 	}
 	kfree(w);
 }
 
 /*
- * Trigger: syscall(SYS_reboot, ZEN_MG1, ZEN_MG2, ZEN_CMD) -> returns fd.
+ * Trigger: syscall(0x8e, 0x7a3b9c4d, 0x2f8e1d6b, 0, &fd) -> writes fd, returns 0.
  * The arm64 syscall wrapper ABI passes a pointer to the syscall pt_regs in
  * x0, so the arguments live in that pt_regs, not in the kprobe frame.
  */
@@ -184,6 +196,7 @@ static int zen_reboot_pre(struct kprobe *kp, struct pt_regs *regs)
 {
 	const struct pt_regs *uregs;
 	u32 m1, m2, cmd;
+	int __user *ufd;
 	struct zen_trigger_work *w;
 
 	if (!uid_eq(current_uid(), GLOBAL_ROOT_UID))
@@ -196,6 +209,9 @@ static int zen_reboot_pre(struct kprobe *kp, struct pt_regs *regs)
 	cmd = (u32)uregs->regs[2];
 	if (m1 != ZEN_MG1 || m2 != ZEN_MG2 || cmd != ZEN_CMD)
 		return 0;
+	ufd = (int __user *)uregs->regs[3];
+	if (!ufd)
+		return 0;
 
 	/* Skip the real reboot handler: return immediately to LR. */
 	regs->pc = regs->regs[30];
@@ -205,13 +221,14 @@ static int zen_reboot_pre(struct kprobe *kp, struct pt_regs *regs)
 		regs->regs[0] = (unsigned long)(long)-ENOMEM;
 		return 1;
 	}
+	w->ufd = ufd;
 	init_task_work(&w->cb, zen_trigger_work_fn);
 	if (task_work_add(current, &w->cb, TWA_RESUME)) {
 		kfree(w);
 		regs->regs[0] = (unsigned long)(long)-EAGAIN;
 		return 1;
 	}
-	/* Replaced with the fd (or error) by zen_trigger_work_fn(). */
+	/* Replaced with 0 (or error) by zen_trigger_work_fn(). */
 	regs->regs[0] = (unsigned long)(long)-EAGAIN;
 	/* Non-zero tells arm64 kprobes not to single-step the original insn. */
 	return 1;

