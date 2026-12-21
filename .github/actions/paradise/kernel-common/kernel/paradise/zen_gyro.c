@@ -1,142 +1,241 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * zen_gyro.c - offsets gyroscope X/Y axes through a kprobe on input_event().
- * No edits to drivers/input/input.c: the EV_ABS value argument is adjusted
- * before the input core processes it.
+ * zen_gyro.c - gyroscope axis offsets applied to outgoing sensor events.
+ *
+ * The original Paradise module does not hook the input layer.  It places a
+ * kprobe on __arm64_sys_sendto, the syscall path used by Android's BitTube
+ * (send() -> sendto()) to deliver sensors_event_t batches to applications.
+ * Each record is 104 bytes:
+ *   +0x08 int32 type   (4 = gyroscope, 16 = uncalibrated gyroscope)
+ *   +0x18 float x      (first float of the sensors_event_t data union)
+ *   +0x1c float y
+ * Matching records get the configured X/Y offsets added (IEEE-754 binary32)
+ * before the original syscall copies the user buffer to the socket.
+ *
+ * The pre-handler runs in kprobe context, where sleeping or touching the FP
+ * unit is not safe.  Records are read/written with the *_nofault helpers and
+ * the float addition is done with integer arithmetic, matching the original.
  */
 #include <linux/kernel.h>
 #include <linux/errno.h>
 #include <linux/limits.h>
-#include <linux/input.h>
 #include <linux/string.h>
 #include <linux/uaccess.h>
 #include <linux/kprobes.h>
 #include <linux/mutex.h>
-#include <linux/device/class.h>
 #include <asm/barrier.h>
 #include <asm/ptrace.h>
 #include <uapi/linux/paradise_uapi.h>
 #include "zen_common.h"
 
-static struct input_dev *g_dev;
+#define ZEN_GYRO_RECORD_SIZE	104U
+#define ZEN_GYRO_MAX_LEN	(2U * 1024U * 1024U)
+#define ZEN_GYRO_TYPE_OFF	8U
+#define ZEN_GYRO_X_OFF		24U
+#define ZEN_GYRO_Y_OFF		28U
+#define ZEN_SENSOR_GYRO		4U
+#define ZEN_SENSOR_GYRO_UNCAL	16U
+
 static bool g_probe_ok;
 static DEFINE_MUTEX(g_lock);
-static s32 g_ox, g_oy;
-static u32 g_mask;
 static bool g_on;
+static u32 g_mask;
+static u32 g_xf;
+static u32 g_yf;
 static struct kprobe g_kp = {
-	.symbol_name = "input_event",
+	.symbol_name = "__arm64_sys_sendto",
 	.pre_handler = NULL,
 };
 
-static int zen_g_match(struct device *dev, const void *data)
+/* IEEE-754 binary32 addition using integer math only (kprobe-safe). */
+static u32 zen_fadd_bits(u32 a, u32 b)
 {
-	struct input_dev *idev = to_input_dev(dev);
-	const char *name;
+	u32 sa = a & 0x80000000U;
+	u32 sb = b & 0x80000000U;
+	s32 ea = (s32)((a >> 23) & 0xffU);
+	s32 eb = (s32)((b >> 23) & 0xffU);
+	u32 fa = a & 0x7fffffU;
+	u32 fb = b & 0x7fffffU;
+	u32 ma, mb, sign;
+	u32 guard, rest, frac, rem, half, rmask;
+	u64 x, y, s, mant;
+	s32 diff, k;
 
-	if (!idev)
-		return 0;
-	if (!test_bit(EV_ABS, idev->evbit))
-		return 0;
-	if (test_bit(ABS_MT_SLOT, idev->absbit))
-		return 0;
-	if (test_bit(INPUT_PROP_ACCELEROMETER, idev->propbit))
-		return 0;
-	name = idev->name;
-	if (name && (strstr(name, "gyro") || strstr(name, "Gyro") ||
-		     strstr(name, "GYRO")))
-		return 1;
-	if (name && (strstr(name, "accel") || strstr(name, "Accel") ||
-		     strstr(name, "ACCEL")))
-		return 0;
-	if (test_bit(ABS_RX, idev->absbit) && test_bit(ABS_RY, idev->absbit))
-		return 1;
-	if (test_bit(ABS_X, idev->absbit) && test_bit(ABS_Y, idev->absbit))
-		return 1;
-	return 0;
-}
-
-static void zen_g_find(void)
-{
-	struct device *d;
-
-	if (g_dev)
-		return;
-	d = class_find_device(&input_class, NULL, NULL, zen_g_match);
-	if (d) {
-		/* Keep the device reference for the lifetime of the built-in. */
-		g_dev = to_input_dev(d);
+	/* NaN / infinity handling. */
+	if (ea == 0xff || eb == 0xff) {
+		if (ea == 0xff && fa)
+			return a | 0x00400000U;
+		if (eb == 0xff && fb)
+			return b | 0x00400000U;
+		if (ea == 0xff && eb == 0xff)
+			return (sa != sb) ? 0x7fc00000U : a;
+		return (ea == 0xff) ? a : b;
 	}
-}
 
-/* Decode IEEE-754 binary32 bits to a signed integer using integer math. */
-static s32 zen_float_bits_to_s32(u32 bits)
-{
-	u32 sign = bits >> 31;
-	u32 exp = (bits >> 23) & 0xff;
-	u32 frac = bits & 0x7fffff;
-	u64 mant, mag;
-	u64 limit;
-	int shift;
-	s64 val;
+	/* Zero operands. */
+	if ((a & 0x7fffffffU) == 0) {
+		if ((b & 0x7fffffffU) == 0)
+			return (sa == sb) ? sa : 0;
+		return b;
+	}
+	if ((b & 0x7fffffffU) == 0)
+		return a;
 
-	if (exp == 0)
-		return 0;	/* zero or denormal rounds to 0 */
-	if (exp == 0xff)
-		return 0;	/* NaN/Inf: no sane offset */
-	mant = (1ULL << 23) | frac;
-	shift = (int)exp - 127 - 23;
-	if (shift >= 0) {
-		if (shift > 40 || mant > (U64_MAX >> shift))
-			return sign ? INT_MIN : INT_MAX;
-		mag = mant << shift;
+	/* Normalize subnormals so both significands have bit 23 set. */
+	if (ea == 0) {
+		ma = fa;
+		ea = 1;
+		while (!(ma & 0x800000U)) {
+			ma <<= 1;
+			ea--;
+		}
 	} else {
-		int rshift = -shift;
-
-		mag = (rshift >= 64) ? 0 : (mant >> rshift);
+		ma = fa | 0x800000U;
 	}
-	limit = sign ? 2147483648ULL : 2147483647ULL;
-	if (mag > limit)
-		return sign ? INT_MIN : INT_MAX;
-	val = (s64)mag;
-	if (sign)
-		val = -val;
-	return (s32)val;
+	if (eb == 0) {
+		mb = fb;
+		eb = 1;
+		while (!(mb & 0x800000U)) {
+			mb <<= 1;
+			eb--;
+		}
+	} else {
+		mb = fb | 0x800000U;
+	}
+
+	/* Order by magnitude so (ea, ma) >= (eb, mb). */
+	if (ea < eb || (ea == eb && ma < mb)) {
+		u32 ts = sa;
+		u32 tm;
+		s32 te = ea;
+
+		sa = sb;
+		sb = ts;
+		ea = eb;
+		eb = te;
+		tm = ma;
+		ma = mb;
+		mb = tm;
+	}
+
+	/* Scale to 27 bits: 24-bit significand plus 3 rounding bits. */
+	x = (u64)ma << 3;
+	diff = ea - eb;
+	if (diff >= 27) {
+		y = 1;	/* smaller operand collapses into sticky */
+	} else {
+		u64 m = (u64)mb << 3;
+
+		y = m >> diff;
+		if (diff > 0 && (m & ((1ULL << diff) - 1)))
+			y |= 1;
+	}
+
+	if (sa == sb) {
+		s = x + y;
+		if (s & (1ULL << 27)) {
+			s = (s >> 1) | (s & 1);
+			ea++;
+		}
+	} else {
+		s = x - y;
+		if (s == 0)
+			return 0;	/* exact cancellation rounds to +0 */
+		while (!(s & (1ULL << 26))) {
+			s <<= 1;
+			ea--;
+		}
+	}
+
+	/* Round to nearest, ties to even. */
+	guard = (u32)((s >> 2) & 1);
+	rest = (u32)(s & 3);
+	mant = (s >> 3) & 0xffffffULL;
+	if (guard && (rest || (mant & 1))) {
+		mant++;
+		if (mant == 0x1000000ULL) {
+			mant >>= 1;
+			ea++;
+		}
+	}
+	sign = sa;
+
+	/* Subnormal result (or underflow to signed zero). */
+	if (ea <= 0) {
+		k = 1 - ea;
+		if (k >= 32)
+			return sign;
+		rmask = (1U << k) - 1;
+		half = 1U << (k - 1);
+		rem = (u32)mant & rmask;
+		frac = (u32)mant >> k;
+		if (rem > half || (rem == half && (frac & 1)))
+			frac++;
+		if (frac & 0x800000U)
+			return sign | (1U << 23);
+		return sign | frac;
+	}
+	if (ea >= 255)
+		return sign | 0x7f800000U;
+	return sign | ((u32)ea << 23) | (u32)(mant & 0x7fffffU);
 }
 
-/* input_event(struct input_dev *dev, unsigned type, unsigned code, int value)
- * x0=dev x1=type x2=code x3=value */
-static int zen_g_pre(struct kprobe *kp, struct pt_regs *regs)
+/*
+ * __arm64_sys_sendto(const struct pt_regs *regs): regs->regs[0] at probe
+ * entry is the pointer to the syscall pt_regs.  The syscall arguments are
+ * regs[1] = buf, regs[2] = len.
+ */
+static int zen_gyro_pre(struct kprobe *kp, struct pt_regs *regs)
 {
-	struct input_dev *dev;
-	unsigned int type, code;
-	u32 mask;
-	s32 ox, oy;
+	struct pt_regs *uregs;
+	u8 __user *ubuf;
+	u64 len, off;
+	u32 mask, xb, yb;
 
+	(void)kp;
 	if (!READ_ONCE(g_on))
 		return 0;
-	/* Paired with smp_wmb() after the offsets/mask writes in do_gyro(). */
+	/* Paired with smp_wmb() after the writes in zen_gyro_set(). */
 	smp_rmb();
-	type = (unsigned int)regs->regs[1];
-	if (type != EV_ABS)
-		return 0;
-	dev = (struct input_dev *)regs->regs[0];
-	if (dev != READ_ONCE(g_dev))
-		return 0;
-
-	code = (unsigned int)regs->regs[2];
 	mask = READ_ONCE(g_mask);
-	ox = READ_ONCE(g_ox);
-	oy = READ_ONCE(g_oy);
+	xb = READ_ONCE(g_xf);
+	yb = READ_ONCE(g_yf);
+	if (!mask)
+		return 0;
 
-	if (code == ABS_X && (mask & PARADISE_GYRO_MASK_GYRO))
-		regs->regs[3] = (u32)((u32)regs->regs[3] + (u32)ox);
-	else if (code == ABS_Y && (mask & PARADISE_GYRO_MASK_GYRO))
-		regs->regs[3] = (u32)((u32)regs->regs[3] + (u32)oy);
-	else if (code == ABS_RX && (mask & PARADISE_GYRO_MASK_UNCAL))
-		regs->regs[3] = (u32)((u32)regs->regs[3] + (u32)ox);
-	else if (code == ABS_RY && (mask & PARADISE_GYRO_MASK_UNCAL))
-		regs->regs[3] = (u32)((u32)regs->regs[3] + (u32)oy);
+	uregs = (struct pt_regs *)regs->regs[0];
+	if (!uregs)
+		return 0;
+	ubuf = (u8 __user *)uregs->regs[1];
+	len = uregs->regs[2];
+	if (!ubuf || !len || len > ZEN_GYRO_MAX_LEN)
+		return 0;
+	if (len % ZEN_GYRO_RECORD_SIZE)
+		return 0;
+
+	for (off = 0; off < len; off += ZEN_GYRO_RECORD_SIZE) {
+		u8 rec[ZEN_GYRO_RECORD_SIZE];
+		u32 type, v;
+
+		if (copy_from_user_nofault(rec, ubuf + off, sizeof(rec)))
+			break;
+		memcpy(&type, rec + ZEN_GYRO_TYPE_OFF, sizeof(type));
+		if (!((type == ZEN_SENSOR_GYRO &&
+		       (mask & PARADISE_GYRO_MASK_GYRO)) ||
+		      (type == ZEN_SENSOR_GYRO_UNCAL &&
+		       (mask & PARADISE_GYRO_MASK_UNCAL))))
+			continue;
+
+		memcpy(&v, rec + ZEN_GYRO_X_OFF, sizeof(v));
+		v = zen_fadd_bits(v, xb);
+		memcpy(rec + ZEN_GYRO_X_OFF, &v, sizeof(v));
+		memcpy(&v, rec + ZEN_GYRO_Y_OFF, sizeof(v));
+		v = zen_fadd_bits(v, yb);
+		memcpy(rec + ZEN_GYRO_Y_OFF, &v, sizeof(v));
+
+		if (copy_to_user_nofault(ubuf + off, rec, sizeof(rec)))
+			break;
+	}
 	return 0;
 }
 
@@ -144,7 +243,7 @@ int zen_gyro_init(void)
 {
 	int ret;
 
-	g_kp.pre_handler = zen_g_pre;
+	g_kp.pre_handler = zen_gyro_pre;
 	ret = register_kprobe(&g_kp);
 	g_probe_ok = (ret == 0);
 	return ret;
@@ -152,26 +251,16 @@ int zen_gyro_init(void)
 
 int zen_gyro_set(u32 xf, u32 yf, u32 type_mask, u32 enable)
 {
-	s32 x, y;
 	u32 mask;
 
 	mutex_lock(&g_lock);
-	if (enable) {
-		if (!READ_ONCE(g_probe_ok)) {
-			mutex_unlock(&g_lock);
-			return -EOPNOTSUPP;
-		}
-		zen_g_find();
-		if (!g_dev) {
-			mutex_unlock(&g_lock);
-			return -ENODEV;
-		}
+	if (enable && !READ_ONCE(g_probe_ok)) {
+		mutex_unlock(&g_lock);
+		return -EOPNOTSUPP;
 	}
-	x = zen_float_bits_to_s32(xf);
-	y = zen_float_bits_to_s32(yf);
 	mask = type_mask ? type_mask : PARADISE_GYRO_MASK_ALL;
-	WRITE_ONCE(g_ox, x);
-	WRITE_ONCE(g_oy, y);
+	WRITE_ONCE(g_xf, xf);
+	WRITE_ONCE(g_yf, yf);
 	WRITE_ONCE(g_mask, mask);
 	smp_wmb();
 	WRITE_ONCE(g_on, enable ? true : false);

@@ -41,7 +41,7 @@ A action copia `kernel/paradise/` e `include/uapi/linux/paradise_uapi.h` para
 
 - `CONFIG_ARM64_PTR_AUTH=y` (TLS/PAC)
 - `CONFIG_PERF_EVENTS=y` (hw breakpoints via perf)
-- `CONFIG_INPUT=y` (touch/gyro)
+- `CONFIG_INPUT=y` (touch)
 
 `CONFIG_KPROBES=y` e `CONFIG_KALLSYMS_ALL=y` já constam no `gki_defconfig`.
 O port é built-in, sem símbolo de Kconfig, sem módulo e sem `vermagic`.
@@ -57,7 +57,7 @@ retorna erro (`-EPERM` sem `CAP_SYS_BOOT`, `-EINVAL` como root) sem rebootar o
 aparelho. O handshake é fiel ao `.ko` original: sem gate de UID no kernel, sem
 pular/alterar `regs` e sem validar o terceiro argumento (`cmd`); o app exige
 root no aparelho para usar o canal. O restante do port usa kprobes best-effort
-em `input_event` (gyro) e `__udp_enqueue_schedule_skb` (captura UDP), além de
+em `__arm64_sys_sendto` (gyro) e `__udp_enqueue_schedule_skb` (captura UDP), além de
 `input_class` (touch), perf breakpoints (HWBP), `access_remote_vm` (memória) e
 `smp_call_function_single` (IPI/amostrador).
 

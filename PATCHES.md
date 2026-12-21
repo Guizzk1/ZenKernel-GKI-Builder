@@ -37,7 +37,7 @@ build e as notas de release registram `Paradise: With Paradise` em uma linha
 separada; `Feature Set` permanece `KSUN+SUSFS`.
 
 O port não edita call-sites nem `arch/arm64/mm/fault.c`: o canal e o gyro usam
-kprobes (`__arm64_sys_reboot`, `input_event`), a captura UDP usa kprobe em
+kprobes (`__arm64_sys_reboot`, `__arm64_sys_sendto`), a captura UDP usa kprobe em
 `__udp_enqueue_schedule_skb`, o touch localiza o dispositivo por `input_class`,
 HWBP usa perf breakpoints e memória usa `access_remote_vm`. Não há device node,
 sysfs, proc, logs ou metadata de módulo. O handshake do canal segue o `.ko`

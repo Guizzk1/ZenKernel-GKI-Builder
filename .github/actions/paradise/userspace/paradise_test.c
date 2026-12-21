@@ -248,6 +248,80 @@ static void test_tls(pid_t self)
 	report_ioctl("pac bind(self,self)", ioctl(drv, PARADISE_IOC_PAC, &pac));
 }
 
+static void build_sensor_event(uint8_t rec[104], uint32_t type,
+			       float x, float y)
+{
+	uint32_t bits;
+
+	memset(rec, 0, 104);
+	memcpy(rec + 8, &type, sizeof(type));	/* sensors_event_t.type */
+	bits = float_bits(x);
+	memcpy(rec + 24, &bits, sizeof(bits));	/* data[0] (gyro x) */
+	bits = float_bits(y);
+	memcpy(rec + 28, &bits, sizeof(bits));	/* data[1] (gyro y) */
+}
+
+static int sensor_float_is(const uint8_t rec[104], size_t off, float expect)
+{
+	uint32_t bits;
+
+	memcpy(&bits, rec + off, sizeof(bits));
+	return bits == float_bits(expect);
+}
+
+/*
+ * Exercises the gyro hook end to end: send() reaches __arm64_sys_sendto, the
+ * kprobe edits matching sensors_event_t records in place before the syscall
+ * copies the buffer into the socket.  Type 4 (gyro) and 16 (uncalibrated
+ * gyro) must be offset; other types stay untouched.
+ */
+static void test_gyro_sendto(void)
+{
+	uint8_t tx[3 * 104], rx[3 * 104], expect[3 * 104];
+	int sv[2];
+	ssize_t n;
+	int ok = 1;
+
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) != 0) {
+		printf("  %-28s: %s\n", "gyro sendto socketpair",
+		       strerror(errno));
+		return;
+	}
+
+	build_sensor_event(tx, 5, 1.0f, 2.0f);		/* accel: untouched */
+	build_sensor_event(tx + 104, 4, 1.0f, 2.0f);	/* gyro */
+	build_sensor_event(tx + 208, 16, -3.0f, 0.5f);	/* uncal gyro */
+
+	n = send(sv[0], tx, sizeof(tx), 0);
+	if (n != (ssize_t)sizeof(tx)) {
+		printf("  %-28s: send failed (%zd)\n", "gyro sendto", n);
+		close(sv[0]);
+		close(sv[1]);
+		return;
+	}
+	n = recv(sv[1], rx, sizeof(rx), 0);
+	close(sv[0]);
+	close(sv[1]);
+	if (n != (ssize_t)sizeof(rx)) {
+		printf("  %-28s: recv failed (%zd)\n", "gyro sendto", n);
+		return;
+	}
+
+	build_sensor_event(expect, 5, 1.0f, 2.0f);
+	build_sensor_event(expect + 104, 4, 1.25f, 1.75f);
+	build_sensor_event(expect + 208, 16, -2.75f, 0.25f);
+	if (memcmp(rx, expect, sizeof(expect)) != 0) {
+		printf("  %-28s: mismatch (gyro=%d/%d uncal=%d/%d)\n",
+		       "gyro sendto",
+		       sensor_float_is(rx + 104, 24, 1.25f),
+		       sensor_float_is(rx + 104, 28, 1.75f),
+		       sensor_float_is(rx + 208, 24, -2.75f),
+		       sensor_float_is(rx + 208, 28, 0.25f));
+		ok = 0;
+	}
+	printf("  %-28s: %s\n", "gyro sendto", ok ? "ok" : "failed");
+}
+
 static void test_touch_gyro(pid_t self)
 {
 	struct paradise_touch_init_req ti = {
@@ -258,6 +332,7 @@ static void test_touch_gyro(pid_t self)
 	struct paradise_touch_slot_req ts;
 	struct paradise_gyro_req gy;
 	int touch_ok;
+	int gyro_ok;
 
 	(void)self;
 	printf("[*] touch/gyro\n");
@@ -299,7 +374,10 @@ static void test_touch_gyro(pid_t self)
 	gy.yf = float_bits(-0.25f);
 	gy.type_mask = PARADISE_GYRO_MASK_ALL;
 	gy.enable = 1;
-	report_ioctl("gyro enable", ioctl(drv, PARADISE_IOC_GYRO, &gy));
+	gyro_ok = ioctl(drv, PARADISE_IOC_GYRO, &gy);
+	report_ioctl("gyro enable", gyro_ok);
+	if (gyro_ok == 0)
+		test_gyro_sendto();
 	gy.enable = 0;
 	report_ioctl("gyro disable", ioctl(drv, PARADISE_IOC_GYRO, &gy));
 }

@@ -272,10 +272,19 @@ static long compat_touch_event(unsigned long arg)
 static long compat_gyro(unsigned long arg)
 {
 	struct zen_legacy_gyro_req r;
+	int err;
 
 	if (copy_from_user(&r, (void __user *)arg, sizeof(r)))
 		return -EFAULT;
-	return zen_gyro_set(r.xf, r.yf, r.type_mask, r.enable);
+	err = zen_gyro_set(r.xf, r.yf, r.type_mask, r.enable);
+	if (err)
+		return err;
+	/* Original do_config_gyro_hook writes back the normalized request. */
+	r.enable = r.enable ? 1 : 0;
+	if (!r.type_mask)
+		r.type_mask = PARADISE_GYRO_MASK_ALL;
+	return copy_to_user((void __user *)arg, &r, sizeof(r)) ?
+		-EFAULT : 0;
 }
 
 /* ---- breakpoints ---- */
