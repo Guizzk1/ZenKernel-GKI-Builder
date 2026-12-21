@@ -419,20 +419,16 @@ static long zen_ptebp_validate(struct paradise_bp_set_req *req, bool clone)
 	return 0;
 }
 
-static long do_set(struct file *file, struct paradise_bp_set_req __user *ur,
-		   bool clone)
+int zen_ptebp_set(struct zen_conn *c, struct paradise_bp_set_req *req,
+		  bool clone)
 {
-	struct zen_conn *c = zen_conn(file);
-	struct paradise_bp_set_req req;
 	struct zen_ptebp_state *st = clone ? &g_clone : &g_ptebp;
 	unsigned long flags;
 	u32 i;
 	long err;
 	s32 tgid;
 
-	if (copy_from_user(&req, ur, sizeof(req)))
-		return -EFAULT;
-	err = zen_ptebp_validate(&req, clone);
+	err = zen_ptebp_validate(req, clone);
 	if (err)
 		return err;
 
@@ -452,7 +448,7 @@ static long do_set(struct file *file, struct paradise_bp_set_req __user *ur,
 			return -ENOMEM;
 		}
 	}
-	for (i = 0; i < req.point_count; i++) {
+	for (i = 0; i < req->point_count; i++) {
 		if (!st->points[i].rec) {
 			st->points[i].rec =
 				kvzalloc(PARADISE_BP_MAX_RECORDS *
@@ -488,12 +484,12 @@ static long do_set(struct file *file, struct paradise_bp_set_req __user *ur,
 		       sizeof(*st->samples));
 
 	spin_lock_irqsave(&g_ptebp_data_lock, flags);
-	st->point_count = req.point_count;
-	st->record_points = req.point_count;
+	st->point_count = req->point_count;
+	st->record_points = req->point_count;
 	st->target_pid = c->target_pid;
 	st->tgid = tgid;
-	for (i = 0; i < req.point_count; i++) {
-		st->points[i].cfg = req.points[i];
+	for (i = 0; i < req->point_count; i++) {
+		st->points[i].cfg = req->points[i];
 		st->points[i].configured = true;
 	}
 	st->sample_head = 0;
@@ -503,6 +499,17 @@ static long do_set(struct file *file, struct paradise_bp_set_req __user *ur,
 	spin_unlock_irqrestore(&g_ptebp_data_lock, flags);
 	mutex_unlock(&g_ptebp_lock);
 	return 0;
+}
+
+static long do_set(struct file *file, struct paradise_bp_set_req __user *ur,
+		   bool clone)
+{
+	struct zen_conn *c = zen_conn(file);
+	struct paradise_bp_set_req req;
+
+	if (copy_from_user(&req, ur, sizeof(req)))
+		return -EFAULT;
+	return zen_ptebp_set(c, &req, clone);
 }
 
 static long do_remove(bool clone)
@@ -638,14 +645,39 @@ static long do_get_records(struct paradise_bp_records_req __user *ur,
 	return copy_to_user(ur, &r, sizeof(r)) ? -EFAULT : 0;
 }
 
+int zen_ptebp_set_record(bool clone, u32 point_index, u32 record_index,
+			 const struct paradise_bp_record *rec)
+{
+	struct zen_ptebp_state *st = clone ? &g_clone : &g_ptebp;
+	struct zen_ptebp_point *p;
+	unsigned long flags;
+
+	if (point_index >= PARADISE_BP_MAX_POINTS ||
+	    record_index >= PARADISE_BP_MAX_RECORDS)
+		return -EINVAL;
+
+	mutex_lock(&g_ptebp_lock);
+	if (point_index >= st->record_points ||
+	    !st->points[point_index].configured ||
+	    !st->points[point_index].rec) {
+		mutex_unlock(&g_ptebp_lock);
+		return -ENOENT;
+	}
+	p = &st->points[point_index];
+	spin_lock_irqsave(&g_ptebp_data_lock, flags);
+	memcpy(&p->rec[record_index], rec, sizeof(*rec));
+	if (p->count <= record_index)
+		p->count = record_index + 1;
+	spin_unlock_irqrestore(&g_ptebp_data_lock, flags);
+	mutex_unlock(&g_ptebp_lock);
+	return 0;
+}
+
 static long do_set_record(struct paradise_bp_set_record_req __user *ur,
 			  bool clone)
 {
-	struct zen_ptebp_state *st = clone ? &g_clone : &g_ptebp;
 	struct paradise_bp_set_record_req r;
 	struct paradise_bp_record rec;
-	struct zen_ptebp_point *p;
-	unsigned long flags;
 
 	if (copy_from_user(&r, ur, sizeof(r)))
 		return -EFAULT;
@@ -655,36 +687,18 @@ static long do_set_record(struct paradise_bp_set_record_req __user *ur,
 	if (copy_from_user(&rec, (void __user *)(uintptr_t)r.record,
 			   sizeof(rec)))
 		return -EFAULT;
-
-	mutex_lock(&g_ptebp_lock);
-	if (r.point_index >= st->record_points ||
-	    !st->points[r.point_index].configured ||
-	    !st->points[r.point_index].rec) {
-		mutex_unlock(&g_ptebp_lock);
-		return -ENOENT;
-	}
-	p = &st->points[r.point_index];
-	spin_lock_irqsave(&g_ptebp_data_lock, flags);
-	memcpy(&p->rec[r.record_index], &rec, sizeof(rec));
-	if (p->count <= r.record_index)
-		p->count = r.record_index + 1;
-	spin_unlock_irqrestore(&g_ptebp_data_lock, flags);
-	mutex_unlock(&g_ptebp_lock);
-	return 0;
+	return zen_ptebp_set_record(clone, r.point_index, r.record_index,
+				    &rec);
 }
 
-static long do_clear_records(struct paradise_bp_clear_req __user *ur,
-			     bool clone)
+int zen_ptebp_clear_records(bool clone, s32 point_index)
 {
 	struct zen_ptebp_state *st = clone ? &g_clone : &g_ptebp;
-	struct paradise_bp_clear_req r;
 	unsigned long flags;
 	int i, from, to;
 
-	if (copy_from_user(&r, ur, sizeof(r)))
-		return -EFAULT;
-	if (r.point_index < -1 ||
-	    r.point_index >= PARADISE_BP_MAX_POINTS)
+	if (point_index < -1 ||
+	    point_index >= PARADISE_BP_MAX_POINTS)
 		return -EINVAL;
 
 	mutex_lock(&g_ptebp_lock);
@@ -692,9 +706,9 @@ static long do_clear_records(struct paradise_bp_clear_req __user *ur,
 		mutex_unlock(&g_ptebp_lock);
 		return -ENODEV;
 	}
-	from = (r.point_index < 0) ? 0 : r.point_index;
-	to = (r.point_index < 0) ? PARADISE_BP_MAX_POINTS :
-		r.point_index + 1;
+	from = (point_index < 0) ? 0 : point_index;
+	to = (point_index < 0) ? PARADISE_BP_MAX_POINTS :
+		point_index + 1;
 	for (i = from; i < to; i++) {
 		struct zen_ptebp_point *p = &st->points[i];
 
@@ -711,31 +725,37 @@ static long do_clear_records(struct paradise_bp_clear_req __user *ur,
 	return 0;
 }
 
-static long do_coords(struct file *file, struct paradise_coord_req __user *ur)
+static long do_clear_records(struct paradise_bp_clear_req __user *ur,
+			     bool clone)
 {
-	struct paradise_coord_req r;
+	struct paradise_bp_clear_req r;
+
+	if (copy_from_user(&r, ur, sizeof(r)))
+		return -EFAULT;
+	return zen_ptebp_clear_records(clone, r.point_index);
+}
+
+int zen_ptebp_coords(struct paradise_coord_req *r, u64 *newest_out)
+{
 	struct zen_ptebp_state *st;
 	struct paradise_ptebp_coord_sample *kb;
 	unsigned long flags;
 	u32 total = 0, n = 0, i;
 	u64 newest = 0;
 
-	(void)file;
-	if (copy_from_user(&r, ur, sizeof(r)))
-		return -EFAULT;
-	if (r.kind > 1)
+	if (r->kind > 1)
 		return -EINVAL;
-	if (r.capacity < 1 ||
-	    r.capacity > PARADISE_PTEBP_MAX_COORD_SAMPLES)
+	if (r->capacity < 1 ||
+	    r->capacity > PARADISE_PTEBP_MAX_COORD_SAMPLES)
 		return -EINVAL;
-	if (!r.samples)
+	if (!r->samples)
 		return -EINVAL;
 
-	kb = kvcalloc(r.capacity, sizeof(*kb), GFP_KERNEL);
+	kb = kvcalloc(r->capacity, sizeof(*kb), GFP_KERNEL);
 	if (!kb)
 		return -ENOMEM;
 
-	st = r.kind ? &g_clone : &g_ptebp;
+	st = r->kind ? &g_clone : &g_ptebp;
 	mutex_lock(&g_ptebp_lock);
 	spin_lock_irqsave(&g_ptebp_data_lock, flags);
 	if (st->samples) {
@@ -744,10 +764,10 @@ static long do_coords(struct file *file, struct paradise_coord_req __user *ur)
 				&st->samples[(st->sample_head + i) %
 					     PARADISE_PTEBP_MAX_COORD_SAMPLES];
 
-			if (s->sequence > r.after_sequence)
+			if (s->sequence > r->after_sequence)
 				total++;
 		}
-		if (total > r.capacity) {
+		if (total > r->capacity) {
 			spin_unlock_irqrestore(&g_ptebp_data_lock, flags);
 			mutex_unlock(&g_ptebp_lock);
 			kvfree(kb);
@@ -758,7 +778,7 @@ static long do_coords(struct file *file, struct paradise_coord_req __user *ur)
 				&st->samples[(st->sample_head + i) %
 					     PARADISE_PTEBP_MAX_COORD_SAMPLES];
 
-			if (s->sequence > r.after_sequence) {
+			if (s->sequence > r->after_sequence) {
 				memcpy(&kb[n], s, sizeof(*s));
 				n++;
 			}
@@ -768,18 +788,35 @@ static long do_coords(struct file *file, struct paradise_coord_req __user *ur)
 	spin_unlock_irqrestore(&g_ptebp_data_lock, flags);
 	mutex_unlock(&g_ptebp_lock);
 
-	if (n && copy_to_user((void __user *)(uintptr_t)r.samples, kb,
+	if (n && copy_to_user((void __user *)(uintptr_t)r->samples, kb,
 			      n * sizeof(*kb))) {
 		kvfree(kb);
 		return -EFAULT;
 	}
 	kvfree(kb);
+	if (newest_out)
+		*newest_out = newest;
+	r->count_out = n;
+	return 0;
+}
+
+static long do_coords(struct file *file, struct paradise_coord_req __user *ur)
+{
+	struct paradise_coord_req r;
+	u64 newest = 0;
+	int err;
+
+	(void)file;
+	if (copy_from_user(&r, ur, sizeof(r)))
+		return -EFAULT;
+	err = zen_ptebp_coords(&r, &newest);
+	if (err)
+		return err;
 	if (r.newest_sequence_out) {
 		if (copy_to_user((void __user *)(uintptr_t)r.newest_sequence_out,
 				 &newest, sizeof(newest)))
 			return -EFAULT;
 	}
-	r.count_out = n;
 	return copy_to_user(ur, &r, sizeof(r)) ? -EFAULT : 0;
 }
 

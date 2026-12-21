@@ -50,13 +50,15 @@ O port é built-in, sem símbolo de Kconfig, sem módulo e sem `vermagic`.
 
 Não há `/dev/paradise`, atributo sysfs, entrada em `/proc` nem `printk`/`pr_*`/
 `dev_*` no código ativo. Um kprobe em `__arm64_sys_reboot` reconhece
-`syscall(0x8e, 0x7a3b9c4d, 0x2f8e1d6b, 0, &fd)` (somente root), escreve o fd em
-`fd` e agenda `task_work` para devolver ao processo um fd de inode anônimo
-exibido como `[eventpoll]`; toda a API é ioctl nesse fd, também restrita a
-root. O restante
-do port usa kprobes best-effort em `input_event` (gyro) e
-`__udp_enqueue_schedule_skb` (captura UDP), além de `input_class` (touch), perf
-breakpoints (HWBP), `access_remote_vm` (memória) e
+`syscall(0x8e, 0x7a3b9c4d, 0x2f8e1d6b, 0, &fd)`, agenda `task_work` para
+instalar no processo um fd de inode anônimo exibido como `[eventpoll]` e
+escreve o número em `fd`; o handler real do reboot continua rodando e o syscall
+retorna erro (`-EPERM` sem `CAP_SYS_BOOT`, `-EINVAL` como root) sem rebootar o
+aparelho. O handshake é fiel ao `.ko` original: sem gate de UID no kernel, sem
+pular/alterar `regs` e sem validar o terceiro argumento (`cmd`); o app exige
+root no aparelho para usar o canal. O restante do port usa kprobes best-effort
+em `input_event` (gyro) e `__udp_enqueue_schedule_skb` (captura UDP), além de
+`input_class` (touch), perf breakpoints (HWBP), `access_remote_vm` (memória) e
 `smp_call_function_single` (IPI/amostrador).
 
 Capacidades expostas: processos/memória, TLS/PAC, touch multi-toque (protocolo
@@ -77,11 +79,13 @@ MediaTek (somente contrato de caps).
   e permanece alocado após `UDP_STOP`/release.
 - HWBP/PTEBP: registros densos, no máximo 256 por ponto; cada ponto mantém um
   array `rec` pré-alocado de 256 × 848 bytes (~212 KB) após o primeiro uso.
-- ABI: `paradise_uapi.h` preserva os layouts públicos de `paradise_api.h`, mas
-  os números de ioctl e alguns wrappers (`set_record`/`clear`) são privados do
-  port e não são compatíveis em fio com o `.ko` externo; clientes e a lib
-  precisam ser recompilados contra `paradise_uapi.h`. O teste de referência
-  está em `.github/actions/paradise/userspace/paradise_test.c`.
+- ABI: `paradise_uapi.h` preserva os layouts públicos de `paradise_api.h`; o
+  ABI `'P'` com numeração privada continua disponível para clientes
+  recompilados contra o header. Para o app existente, `zen_compat.c` traduz os
+  ioctls legados dos tipos `'W'`, `'I'` e `'K'` usados pela
+  `libparadise_api.a` pré-compilada (processos/memória, TLS/PAC, touch, gyro,
+  HWBP/PTEBP/clonebp, IPI, UDP e overlay) para os handlers internos. O teste de
+  referência está em `.github/actions/paradise/userspace/paradise_test.c`.
 
 ## Compilar
 

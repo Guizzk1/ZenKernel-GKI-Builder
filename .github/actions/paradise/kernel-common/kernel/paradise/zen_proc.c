@@ -20,26 +20,30 @@
 #include <uapi/linux/paradise_uapi.h>
 #include "zen_common.h"
 
-static long do_get_pid(struct paradise_pid_req __user *ur)
+pid_t zen_proc_find_pid(const char *name)
 {
-	struct paradise_pid_req r;
 	struct task_struct *p;
 	pid_t found = 0;
 
-	if (copy_from_user(&r, ur, sizeof(r)))
-		return -EFAULT;
-	r.name[sizeof(r.name) - 1] = 0;
-
 	rcu_read_lock();
 	for_each_process(p) {
-		if (!strcmp(p->comm, r.name)) {
+		if (!strcmp(p->comm, name)) {
 			found = task_pid_nr(p);
 			break;
 		}
 	}
 	rcu_read_unlock();
+	return found;
+}
 
-	r.out_pid = found;
+static long do_get_pid(struct paradise_pid_req __user *ur)
+{
+	struct paradise_pid_req r;
+
+	if (copy_from_user(&r, ur, sizeof(r)))
+		return -EFAULT;
+	r.name[sizeof(r.name) - 1] = 0;
+	r.out_pid = zen_proc_find_pid(r.name);
 	return copy_to_user(ur, &r, sizeof(r)) ? -EFAULT : 0;
 }
 
@@ -96,24 +100,18 @@ static long do_is_alive(struct paradise_proc_alive_req __user *ur)
 	return copy_to_user(ur, &r, sizeof(r)) ? -EFAULT : 0;
 }
 
-static long do_module_base(struct zen_conn *c,
-			   struct paradise_module_req __user *ur)
+int zen_proc_module_base(pid_t pid, const char *name, u64 *base_out)
 {
-	struct paradise_module_req r;
 	struct task_struct *t;
 	struct mm_struct *mm;
 	struct vm_area_struct *vma;
 	char *path;
 	unsigned long base = 0;
 
-	if (copy_from_user(&r, ur, sizeof(r)))
-		return -EFAULT;
-	r.name[sizeof(r.name) - 1] = 0;
-	if (!r.name[0])
+	if (!name[0])
 		return -EINVAL;
 
-	/* The public API resolves modules in the initialize() target. */
-	t = zen_get_task(c->target_pid);
+	t = zen_get_task(pid);
 	if (!t)
 		return -ESRCH;
 	mm = get_task_mm(t);
@@ -137,7 +135,7 @@ static long do_module_base(struct zen_conn *c,
 		p = d_path(&f->f_path, path, PATH_MAX);
 		if (IS_ERR(p))
 			continue;
-		if (strstr(p, r.name)) {
+		if (strstr(p, name)) {
 			base = vma->vm_start;
 			break;
 		}
@@ -146,32 +144,44 @@ static long do_module_base(struct zen_conn *c,
 	mmput(mm);
 	kfree(path);
 
-	r.base = base;
+	*base_out = base;
+	return 0;
+}
+
+static long do_module_base(struct zen_conn *c,
+			   struct paradise_module_req __user *ur)
+{
+	struct paradise_module_req r;
+	int err;
+
+	if (copy_from_user(&r, ur, sizeof(r)))
+		return -EFAULT;
+	r.name[sizeof(r.name) - 1] = 0;
+	err = zen_proc_module_base(c->target_pid, r.name, &r.base);
+	if (err)
+		return err;
 	return copy_to_user(ur, &r, sizeof(r)) ? -EFAULT : 0;
 }
 
-static long do_mem(struct zen_conn *c, struct paradise_mem_req __user *ur,
-		   bool write)
+int zen_proc_mem(pid_t pid, u64 addr, void __user *ubuf, u64 size, bool write,
+		 u64 *nio)
 {
-	struct paradise_mem_req r;
 	struct task_struct *t;
 	struct mm_struct *mm;
 	void *kbuf;
 	int len, n;
 	int err = 0;
 
-	if (copy_from_user(&r, ur, sizeof(r)))
-		return -EFAULT;
-	if (!r.size || r.size > 16UL * 1024 * 1024 || !r.buf)
+	if (!size || size > 16UL * 1024 * 1024 || !ubuf)
 		return -EINVAL;
-	len = (int)r.size;
+	len = (int)size;
 
-	t = zen_get_task(c->target_pid);
+	t = zen_get_task(pid);
 	if (!t)
 		return -ESRCH;
 
 	if (write) {
-		kbuf = memdup_user((void __user *)(uintptr_t)r.buf, len);
+		kbuf = memdup_user(ubuf, len);
 		if (IS_ERR(kbuf)) {
 			put_task_struct(t);
 			return PTR_ERR(kbuf);
@@ -191,7 +201,7 @@ static long do_mem(struct zen_conn *c, struct paradise_mem_req __user *ur,
 		goto out;
 	}
 
-	n = access_remote_vm(mm, (unsigned long)r.addr, kbuf, len,
+	n = access_remote_vm(mm, (unsigned long)addr, kbuf, len,
 			     FOLL_FORCE | (write ? FOLL_WRITE : 0));
 	mmput(mm);
 	if (n < 0) {
@@ -199,15 +209,27 @@ static long do_mem(struct zen_conn *c, struct paradise_mem_req __user *ur,
 		goto out;
 	}
 
-	if (!write && n > 0 &&
-	    copy_to_user((void __user *)(uintptr_t)r.buf, kbuf, n)) {
+	if (!write && n > 0 && copy_to_user(ubuf, kbuf, n)) {
 		err = -EFAULT;
 		goto out;
 	}
-	r.nio = n;
-
+	*nio = n;
 out:
 	kvfree(kbuf);
+	return err;
+}
+
+static long do_mem(struct zen_conn *c, struct paradise_mem_req __user *ur,
+		   bool write)
+{
+	struct paradise_mem_req r;
+	int err;
+
+	if (copy_from_user(&r, ur, sizeof(r)))
+		return -EFAULT;
+	err = zen_proc_mem(c->target_pid, r.addr,
+			   (void __user *)(uintptr_t)r.buf, r.size, write,
+			   &r.nio);
 	if (err)
 		return err;
 	return copy_to_user(ur, &r, sizeof(r)) ? -EFAULT : 0;

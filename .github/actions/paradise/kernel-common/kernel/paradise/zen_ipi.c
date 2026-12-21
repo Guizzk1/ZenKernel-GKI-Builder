@@ -151,10 +151,54 @@ static long zen_ipi_call(pid_t tid, smp_call_func_t fn, struct zen_ipi_job *j)
 	return 0;
 }
 
+int zen_ipi_read_regs(pid_t tid, struct paradise_ipi_regs *out)
+{
+	struct zen_ipi_job j;
+	long err;
+
+	memset(&j, 0, sizeof(j));
+	j.fp = false;
+	err = zen_ipi_call(tid, zen_dump, &j);
+	if (err)
+		return err;
+	if (!j.regs.valid || !j.regs.is_user)
+		return -EAGAIN;
+	*out = j.regs;
+	return 0;
+}
+
+int zen_ipi_read_fp(pid_t tid, struct paradise_ipi_fp_regs *out)
+{
+	struct zen_ipi_job j;
+	long err;
+
+	if (!system_supports_fpsimd() || system_supports_sve())
+		return -EOPNOTSUPP;
+	memset(&j, 0, sizeof(j));
+	j.fp = true;
+	err = zen_ipi_call(tid, zen_dump, &j);
+	if (err)
+		return err;
+	if (!j.regs.valid || !j.regs.is_user)
+		return -EAGAIN;
+	if (!j.fp_ok)
+		return -EOPNOTSUPP;
+
+	memset(out, 0, sizeof(*out));
+	out->gp = j.regs;
+	memcpy(out->q, j.q, sizeof(out->q));
+	out->fpsr = j.fpsr;
+	out->fpcr = j.fpcr;
+	out->timestamp_ns = j.timestamp_ns;
+	out->valid = 1;
+	out->fp_source = PARADISE_IPI_FP_SOURCE_MEMORY;
+	return 0;
+}
+
 static long do_read(struct paradise_ipi_read_req __user *ur)
 {
 	struct paradise_ipi_read_req r;
-	struct zen_ipi_job j;
+	struct paradise_ipi_regs regs;
 	struct paradise_ipi_fp_regs fp;
 	long err;
 
@@ -163,98 +207,99 @@ static long do_read(struct paradise_ipi_read_req __user *ur)
 	if (!r.tid || !r.out)
 		return -EINVAL;
 	if (r.fp) {
-		if (!system_supports_fpsimd() || system_supports_sve())
-			return -EOPNOTSUPP;
-	}
-
-	memset(&j, 0, sizeof(j));
-	j.fp = r.fp ? true : false;
-	err = zen_ipi_call(r.tid, zen_dump, &j);
-	if (err)
-		return err;
-	if (!j.regs.valid || !j.regs.is_user)
-		return -EAGAIN;
-
-	if (!r.fp) {
-		if (copy_to_user((void __user *)(uintptr_t)r.out, &j.regs,
-				 sizeof(j.regs)))
+		err = zen_ipi_read_fp(r.tid, &fp);
+		if (err)
+			return err;
+		if (copy_to_user((void __user *)(uintptr_t)r.out, &fp,
+				 sizeof(fp)))
 			return -EFAULT;
 		return 0;
 	}
-	if (!j.fp_ok)
-		return -EOPNOTSUPP;
-
-	memset(&fp, 0, sizeof(fp));
-	fp.gp = j.regs;
-	memcpy(fp.q, j.q, sizeof(fp.q));
-	fp.fpsr = j.fpsr;
-	fp.fpcr = j.fpcr;
-	fp.timestamp_ns = j.timestamp_ns;
-	fp.valid = 1;
-	fp.fp_source = PARADISE_IPI_FP_SOURCE_MEMORY;
-	if (copy_to_user((void __user *)(uintptr_t)r.out, &fp, sizeof(fp)))
+	err = zen_ipi_read_regs(r.tid, &regs);
+	if (err)
+		return err;
+	if (copy_to_user((void __user *)(uintptr_t)r.out, &regs,
+			 sizeof(regs)))
 		return -EFAULT;
 	return 0;
 }
 
-static long do_write_reg(struct paradise_ipi_write_reg_req __user *ur)
+int zen_ipi_write_reg(pid_t tid, u32 reg_idx, u64 value)
 {
-	struct paradise_ipi_write_reg_req r;
 	struct zen_ipi_job j;
 
-	if (copy_from_user(&r, ur, sizeof(r)))
-		return -EFAULT;
-	if (!r.tid || r.reg_idx > 30)
+	if (!tid || reg_idx > 30)
 		return -EINVAL;
 	memset(&j, 0, sizeof(j));
 	j.mode = ZEN_IPI_WRITE_REG;
-	j.reg_idx = r.reg_idx;
-	j.wr_val = r.value;
-	return zen_ipi_call(r.tid, zen_write, &j);
+	j.reg_idx = reg_idx;
+	j.wr_val = value;
+	return zen_ipi_call(tid, zen_write, &j);
 }
 
-static long do_write_pc(struct paradise_ipi_write_pc_req __user *ur)
+int zen_ipi_write_pc(pid_t tid, u64 target_pc)
 {
-	struct paradise_ipi_write_pc_req r;
 	struct zen_ipi_job j;
 	struct task_struct *t;
 	bool ok;
 
-	if (copy_from_user(&r, ur, sizeof(r)))
-		return -EFAULT;
-	if (!r.tid || (r.target_pc & 3))
+	if (!tid || (target_pc & 3))
 		return -EINVAL;
-	t = zen_get_task(r.tid);
+	t = zen_get_task(tid);
 	if (!t)
 		return -ESRCH;
-	ok = r.target_pc < TASK_SIZE_OF(t);
+	ok = target_pc < TASK_SIZE_OF(t);
 	put_task_struct(t);
 	if (!ok)
 		return -EINVAL;
 
 	memset(&j, 0, sizeof(j));
 	j.mode = ZEN_IPI_WRITE_PC;
-	j.wr_val = r.target_pc;
-	return zen_ipi_call(r.tid, zen_write, &j);
+	j.wr_val = target_pc;
+	return zen_ipi_call(tid, zen_write, &j);
 }
 
-static long do_write_qreg(struct paradise_ipi_write_qreg_req __user *ur)
+int zen_ipi_write_qreg(pid_t tid, u32 reg_idx, const u8 *value)
 {
-	struct paradise_ipi_write_qreg_req r;
 	struct zen_ipi_job j;
 
-	if (copy_from_user(&r, ur, sizeof(r)))
-		return -EFAULT;
-	if (!r.tid || r.reg_idx > 31)
+	if (!tid || reg_idx > 31)
 		return -EINVAL;
 	if (!system_supports_fpsimd() || system_supports_sve())
 		return -EOPNOTSUPP;
 
 	memset(&j, 0, sizeof(j));
 	j.mode = ZEN_IPI_WRITE_QREG;
-	j.reg_idx = r.reg_idx;
-	memcpy(j.qval, r.value, sizeof(j.qval));
-	return zen_ipi_call(r.tid, zen_write, &j);
+	j.reg_idx = reg_idx;
+	memcpy(j.qval, value, sizeof(j.qval));
+	return zen_ipi_call(tid, zen_write, &j);
+}
+
+static long do_write_reg(struct paradise_ipi_write_reg_req __user *ur)
+{
+	struct paradise_ipi_write_reg_req r;
+
+	if (copy_from_user(&r, ur, sizeof(r)))
+		return -EFAULT;
+	return zen_ipi_write_reg(r.tid, r.reg_idx, r.value);
+}
+
+static long do_write_pc(struct paradise_ipi_write_pc_req __user *ur)
+{
+	struct paradise_ipi_write_pc_req r;
+
+	if (copy_from_user(&r, ur, sizeof(r)))
+		return -EFAULT;
+	return zen_ipi_write_pc(r.tid, r.target_pc);
+}
+
+static long do_write_qreg(struct paradise_ipi_write_qreg_req __user *ur)
+{
+	struct paradise_ipi_write_qreg_req r;
+
+	if (copy_from_user(&r, ur, sizeof(r)))
+		return -EFAULT;
+	return zen_ipi_write_qreg(r.tid, r.reg_idx, r.value);
 }
 
 /* ---------------------------- sampler ---------------------------- */
@@ -800,6 +845,46 @@ void zen_ipi_stop(void) { }
 
 long zen_ipi_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
+	(void)file;
+	(void)cmd;
+	(void)arg;
+	return -EOPNOTSUPP;
+}
+
+int zen_ipi_read_regs(pid_t tid, struct paradise_ipi_regs *out)
+{
+	(void)tid;
+	(void)out;
+	return -EOPNOTSUPP;
+}
+
+int zen_ipi_read_fp(pid_t tid, struct paradise_ipi_fp_regs *out)
+{
+	(void)tid;
+	(void)out;
+	return -EOPNOTSUPP;
+}
+
+int zen_ipi_write_reg(pid_t tid, u32 reg_idx, u64 value)
+{
+	(void)tid;
+	(void)reg_idx;
+	(void)value;
+	return -EOPNOTSUPP;
+}
+
+int zen_ipi_write_pc(pid_t tid, u64 target_pc)
+{
+	(void)tid;
+	(void)target_pc;
+	return -EOPNOTSUPP;
+}
+
+int zen_ipi_write_qreg(pid_t tid, u32 reg_idx, const u8 *value)
+{
+	(void)tid;
+	(void)reg_idx;
+	(void)value;
 	return -EOPNOTSUPP;
 }
 

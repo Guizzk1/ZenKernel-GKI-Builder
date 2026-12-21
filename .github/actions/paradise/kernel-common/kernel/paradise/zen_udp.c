@@ -160,10 +160,8 @@ int zen_udp_init(void)
 	return ret;
 }
 
-static long do_init(struct file *file, struct paradise_udp_init_req __user *ur)
+int zen_udp_init_req(struct zen_conn *c, u16 min_payload, u16 max_payload)
 {
-	struct zen_conn *c = zen_conn(file);
-	struct paradise_udp_init_req r;
 	struct zen_udp *s = &g_u;
 	struct paradise_udp_packet *ring_alloc = NULL;
 	struct task_struct *t;
@@ -173,14 +171,12 @@ static long do_init(struct file *file, struct paradise_udp_init_req __user *ur)
 	unsigned long flags;
 	int err = 0;
 
-	if (copy_from_user(&r, ur, sizeof(r)))
-		return -EFAULT;
-	if (!r.min_payload)
-		r.min_payload = 16;
-	if (!r.max_payload)
-		r.max_payload = PARADISE_UDP_MAX_PAYLOAD;
-	if (r.min_payload > r.max_payload ||
-	    r.max_payload > PARADISE_UDP_MAX_PAYLOAD)
+	if (!min_payload)
+		min_payload = 16;
+	if (!max_payload)
+		max_payload = PARADISE_UDP_MAX_PAYLOAD;
+	if (min_payload > max_payload ||
+	    max_payload > PARADISE_UDP_MAX_PAYLOAD)
 		return -EINVAL;
 	if (!READ_ONCE(g_udp_probe_ok))
 		return -EOPNOTSUPP;
@@ -211,8 +207,8 @@ static long do_init(struct file *file, struct paradise_udp_init_req __user *ur)
 		old_file = s->bound_file;
 		s->bound_file = NULL;
 		s->bound_sk = NULL;
-		s->min_payload = r.min_payload;
-		s->max_payload = r.max_payload;
+		s->min_payload = min_payload;
+		s->max_payload = max_payload;
 		s->exact = false;
 		s->uid = uid;
 		s->head = 0;
@@ -233,6 +229,16 @@ static long do_init(struct file *file, struct paradise_udp_init_req __user *ur)
 	if (old_file)
 		fput(old_file);
 	return err;
+}
+
+static long do_init(struct file *file, struct paradise_udp_init_req __user *ur)
+{
+	struct zen_conn *c = zen_conn(file);
+	struct paradise_udp_init_req r;
+
+	if (copy_from_user(&r, ur, sizeof(r)))
+		return -EFAULT;
+	return zen_udp_init_req(c, r.min_payload, r.max_payload);
 }
 
 static long do_bind(struct file *file, struct paradise_udp_bind_req __user *ur)

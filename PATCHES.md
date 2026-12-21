@@ -40,12 +40,16 @@ O port não edita call-sites nem `arch/arm64/mm/fault.c`: o canal e o gyro usam
 kprobes (`__arm64_sys_reboot`, `input_event`), a captura UDP usa kprobe em
 `__udp_enqueue_schedule_skb`, o touch localiza o dispositivo por `input_class`,
 HWBP usa perf breakpoints e memória usa `access_remote_vm`. Não há device node,
-sysfs, proc, logs ou metadata de módulo.
+sysfs, proc, logs ou metadata de módulo. O handshake do canal segue o `.ko`
+original: valida os dois magics e o ponteiro `&fd`, agenda `task_work` sem pular
+nem alterar a syscall de reboot e não aplica gate de UID no kernel.
 
-A configuração de ioctls e os layouts públicos ficam em
-`include/uapi/linux/paradise_uapi.h`. O ABI é privado deste port (não é
-compatível em fio com o `.ko` antigo); clientes devem ser recompilados contra
-esse header.
+A configuração de ioctls `'P'` e os layouts públicos ficam em
+`include/uapi/linux/paradise_uapi.h`. Para manter o app existente funcionando,
+`zen_compat.c` também traduz em fio a ABI legada dos tipos `'W'`, `'I'` e `'K'`
+usada pela `libparadise_api.a` pré-compilada (processos/memória, TLS/PAC,
+touch, gyro, HWBP/PTEBP/clonebp, IPI, UDP e overlay), sem alterar a ABI `'P'`.
+Clientes recompilados podem usar diretamente o header do port.
 
 Limitações principais: o overlay MediaTek só expõe `GET_CAPS` (`features = 0` e
 `-EOPNOTSUPP` nas demais operações); PTEBP/clonebp mantêm estado/records mas não

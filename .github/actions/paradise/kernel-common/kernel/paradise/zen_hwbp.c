@@ -387,10 +387,8 @@ static int zen_hwbp_prepare_point(int i)
 	return 0;
 }
 
-static long do_set(struct file *file, struct paradise_bp_set_req __user *ur)
+int zen_hwbp_set(struct zen_conn *c, struct paradise_bp_set_req *req)
 {
-	struct zen_conn *c = zen_conn(file);
-	struct paradise_bp_set_req req;
 	struct task_struct *t, *leader;
 	struct task_struct **threads = NULL;
 	u32 nthreads = 0;
@@ -398,12 +396,10 @@ static long do_set(struct file *file, struct paradise_bp_set_req __user *ur)
 	s32 tgid;
 	int err = 0;
 
-	if (copy_from_user(&req, ur, sizeof(req)))
-		return -EFAULT;
-	if (req.point_count < 1 || req.point_count > PARADISE_BP_MAX_POINTS)
+	if (req->point_count < 1 || req->point_count > PARADISE_BP_MAX_POINTS)
 		return -EINVAL;
-	for (i = 0; i < req.point_count; i++) {
-		struct paradise_bp_point_config *pc = &req.points[i];
+	for (i = 0; i < req->point_count; i++) {
+		struct paradise_bp_point_config *pc = &req->points[i];
 
 		if (!pc->address)
 			return -EINVAL;
@@ -429,8 +425,8 @@ static long do_set(struct file *file, struct paradise_bp_set_req __user *ur)
 		return err;
 	}
 	tgid = task_tgid_vnr(t);
-	for (i = 0; i < req.point_count; i++) {
-		if (req.points[i].address >= TASK_SIZE_OF(t)) {
+	for (i = 0; i < req->point_count; i++) {
+		if (req->points[i].address >= TASK_SIZE_OF(t)) {
 			zen_hwbp_put_threads(threads, nthreads);
 			put_task_struct(leader);
 			put_task_struct(t);
@@ -441,26 +437,26 @@ static long do_set(struct file *file, struct paradise_bp_set_req __user *ur)
 	mutex_lock(&g_hwbp_lock);
 	zen_hwbp_remove_all_locked();
 
-	for (i = 0; i < req.point_count && !err; i++) {
+	for (i = 0; i < req->point_count && !err; i++) {
 		struct zen_hwbp_point *p = &g_hwbp[i];
 		struct perf_event_attr attr;
 
-		p->cfg = req.points[i];
+		p->cfg = req->points[i];
 		err = zen_hwbp_prepare_point(i);
 		if (err)
 			break;
 
 		hw_breakpoint_init(&attr);
-		attr.bp_addr = req.points[i].address;
-		attr.bp_type = req.points[i].type;
-		attr.bp_len = req.points[i].length;
+		attr.bp_addr = req->points[i].address;
+		attr.bp_type = req->points[i].type;
+		attr.bp_len = req->points[i].length;
 		attr.exclude_kernel = 1;
 
 		nsel = 0;
 		for (j = 0; j < nthreads; j++) {
 			if (threads[j] &&
 			    zen_hwbp_scope_match(threads[j], leader,
-						 req.points[i].scope))
+						 req->points[i].scope))
 				nsel++;
 		}
 		if (nsel) {
@@ -477,7 +473,7 @@ static long do_set(struct file *file, struct paradise_bp_set_req __user *ur)
 
 			if (!threads[j] ||
 			    !zen_hwbp_scope_match(threads[j], leader,
-						  req.points[i].scope))
+						  req->points[i].scope))
 				continue;
 			ev = register_user_hw_breakpoint(&attr,
 							 zen_hwbp_trigger, p,
@@ -499,7 +495,7 @@ static long do_set(struct file *file, struct paradise_bp_set_req __user *ur)
 	if (err) {
 		zen_hwbp_remove_all_locked();
 	} else {
-		g_hwbp_count = req.point_count;
+		g_hwbp_count = req->point_count;
 		g_hwbp_tgid = tgid;
 	}
 	mutex_unlock(&g_hwbp_lock);
@@ -508,6 +504,16 @@ static long do_set(struct file *file, struct paradise_bp_set_req __user *ur)
 	put_task_struct(leader);
 	put_task_struct(t);
 	return err;
+}
+
+static long do_set(struct file *file, struct paradise_bp_set_req __user *ur)
+{
+	struct zen_conn *c = zen_conn(file);
+	struct paradise_bp_set_req req;
+
+	if (copy_from_user(&req, ur, sizeof(req)))
+		return -EFAULT;
+	return zen_hwbp_set(c, &req);
 }
 
 static long do_remove(struct file *file)
@@ -594,13 +600,37 @@ static long do_get_records(struct file *file,
 	return copy_to_user(ur, &r, sizeof(r)) ? -EFAULT : 0;
 }
 
+int zen_hwbp_set_record(u32 point_index, u32 record_index,
+			const struct paradise_bp_record *rec)
+{
+	struct zen_hwbp_point *p;
+	unsigned long flags;
+
+	if (point_index >= PARADISE_BP_MAX_POINTS ||
+	    record_index >= PARADISE_BP_MAX_RECORDS)
+		return -EINVAL;
+
+	mutex_lock(&g_hwbp_lock);
+	if (point_index >= g_hwbp_count || !g_hwbp[point_index].configured ||
+	    !g_hwbp[point_index].rec) {
+		mutex_unlock(&g_hwbp_lock);
+		return -ENOENT;
+	}
+	p = &g_hwbp[point_index];
+	spin_lock_irqsave(&g_hwbp_data_lock, flags);
+	memcpy(&p->rec[record_index], rec, sizeof(*rec));
+	if (p->count <= record_index)
+		p->count = record_index + 1;
+	spin_unlock_irqrestore(&g_hwbp_data_lock, flags);
+	mutex_unlock(&g_hwbp_lock);
+	return 0;
+}
+
 static long do_set_record(struct file *file,
 			  struct paradise_bp_set_record_req __user *ur)
 {
 	struct paradise_bp_set_record_req r;
 	struct paradise_bp_record rec;
-	struct zen_hwbp_point *p;
-	unsigned long flags;
 
 	if (copy_from_user(&r, ur, sizeof(r)))
 		return -EFAULT;
@@ -612,34 +642,16 @@ static long do_set_record(struct file *file,
 	if (copy_from_user(&rec, (void __user *)(uintptr_t)r.record,
 			   sizeof(rec)))
 		return -EFAULT;
-
-	mutex_lock(&g_hwbp_lock);
-	if (r.point_index >= g_hwbp_count || !g_hwbp[r.point_index].configured ||
-	    !g_hwbp[r.point_index].rec) {
-		mutex_unlock(&g_hwbp_lock);
-		return -ENOENT;
-	}
-	p = &g_hwbp[r.point_index];
-	spin_lock_irqsave(&g_hwbp_data_lock, flags);
-	memcpy(&p->rec[r.record_index], &rec, sizeof(rec));
-	if (p->count <= r.record_index)
-		p->count = r.record_index + 1;
-	spin_unlock_irqrestore(&g_hwbp_data_lock, flags);
-	mutex_unlock(&g_hwbp_lock);
-	return 0;
+	return zen_hwbp_set_record(r.point_index, r.record_index, &rec);
 }
 
-static long do_clear_records(struct file *file,
-			     struct paradise_bp_clear_req __user *ur)
+int zen_hwbp_clear_records(s32 point_index)
 {
-	struct paradise_bp_clear_req r;
 	unsigned long flags;
 	int i, from, to;
 
-	if (copy_from_user(&r, ur, sizeof(r)))
-		return -EFAULT;
-	if (r.point_index < -1 ||
-	    r.point_index >= PARADISE_BP_MAX_POINTS)
+	if (point_index < -1 ||
+	    point_index >= PARADISE_BP_MAX_POINTS)
 		return -EINVAL;
 
 	mutex_lock(&g_hwbp_lock);
@@ -647,9 +659,9 @@ static long do_clear_records(struct file *file,
 		mutex_unlock(&g_hwbp_lock);
 		return -ENODEV;
 	}
-	from = (r.point_index < 0) ? 0 : r.point_index;
-	to = (r.point_index < 0) ? PARADISE_BP_MAX_POINTS :
-		r.point_index + 1;
+	from = (point_index < 0) ? 0 : point_index;
+	to = (point_index < 0) ? PARADISE_BP_MAX_POINTS :
+		point_index + 1;
 	for (i = from; i < to; i++) {
 		struct zen_hwbp_point *p = &g_hwbp[i];
 
@@ -663,6 +675,16 @@ static long do_clear_records(struct file *file,
 	}
 	mutex_unlock(&g_hwbp_lock);
 	return 0;
+}
+
+static long do_clear_records(struct file *file,
+			     struct paradise_bp_clear_req __user *ur)
+{
+	struct paradise_bp_clear_req r;
+
+	if (copy_from_user(&r, ur, sizeof(r)))
+		return -EFAULT;
+	return zen_hwbp_clear_records(r.point_index);
 }
 
 long zen_hwbp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)

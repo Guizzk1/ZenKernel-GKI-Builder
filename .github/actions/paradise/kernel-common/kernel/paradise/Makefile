@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Built-in stealth Paradise port (no Kconfig symbol on purpose).
 obj-y += zen_core.o \
+	 zen_compat.o \
 	 zen_proc.o \
 	 zen_tls.o \
 	 zen_hwbp.o \

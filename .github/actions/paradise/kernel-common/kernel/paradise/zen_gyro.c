@@ -150,18 +150,13 @@ int zen_gyro_init(void)
 	return ret;
 }
 
-static long do_gyro(struct file *file, struct paradise_gyro_req __user *ur)
+int zen_gyro_set(u32 xf, u32 yf, u32 type_mask, u32 enable)
 {
-	struct paradise_gyro_req r;
 	s32 x, y;
 	u32 mask;
 
-	(void)file;
-	if (copy_from_user(&r, ur, sizeof(r)))
-		return -EFAULT;
-
 	mutex_lock(&g_lock);
-	if (r.enable) {
+	if (enable) {
 		if (!READ_ONCE(g_probe_ok)) {
 			mutex_unlock(&g_lock);
 			return -EOPNOTSUPP;
@@ -172,16 +167,26 @@ static long do_gyro(struct file *file, struct paradise_gyro_req __user *ur)
 			return -ENODEV;
 		}
 	}
-	x = zen_float_bits_to_s32(r.xf);
-	y = zen_float_bits_to_s32(r.yf);
-	mask = r.type_mask ? r.type_mask : PARADISE_GYRO_MASK_ALL;
+	x = zen_float_bits_to_s32(xf);
+	y = zen_float_bits_to_s32(yf);
+	mask = type_mask ? type_mask : PARADISE_GYRO_MASK_ALL;
 	WRITE_ONCE(g_ox, x);
 	WRITE_ONCE(g_oy, y);
 	WRITE_ONCE(g_mask, mask);
 	smp_wmb();
-	WRITE_ONCE(g_on, r.enable ? true : false);
+	WRITE_ONCE(g_on, enable ? true : false);
 	mutex_unlock(&g_lock);
 	return 0;
+}
+
+static long do_gyro(struct file *file, struct paradise_gyro_req __user *ur)
+{
+	struct paradise_gyro_req r;
+
+	(void)file;
+	if (copy_from_user(&r, ur, sizeof(r)))
+		return -EFAULT;
+	return zen_gyro_set(r.xf, r.yf, r.type_mask, r.enable);
 }
 
 long zen_gyro_ioctl(struct file *file, unsigned int cmd, unsigned long arg)

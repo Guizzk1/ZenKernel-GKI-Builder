@@ -5,7 +5,9 @@
  * Public record/config/status structures keep the fixed layouts and names of
  * paradise_api.h so a recompiled client library can share them.  The ioctl
  * command numbers and the small request wrappers below are private to this
- * port (they are not wire-compatible with the old external .ko).
+ * port.  In addition, zen_compat.c translates the legacy ioctl ABI used by
+ * the prebuilt library (command types 'W', 'I' and 'K') into these internal
+ * handlers, so the original libparadise_api.a keeps working.
  */
 #ifndef _UAPI_PARADISE_H
 #define _UAPI_PARADISE_H

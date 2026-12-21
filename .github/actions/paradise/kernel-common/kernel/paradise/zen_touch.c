@@ -124,22 +124,31 @@ static long do_init(struct paradise_touch_init_req __user *ur)
 	return 0;
 }
 
-static long do_event(struct paradise_touch_req __user *ur)
+int zen_touch_abs_max(u32 *mx, u32 *my)
 {
-	struct paradise_touch_req r;
+	mutex_lock(&g_lock);
+	zen_t_find();
+	if (!g_t) {
+		mutex_unlock(&g_lock);
+		return -ENODEV;
+	}
+	*mx = (u32)g_xm[1];
+	*my = (u32)g_ym[1];
+	mutex_unlock(&g_lock);
+	return 0;
+}
+
+int zen_touch_event(u32 cmd, s32 x, s32 y, u16 mask_in)
+{
 	struct input_dev *dev;
 	u16 mask, old_mask, new_mask;
-	u32 cmd;
 	int slot;
 	bool changed = false;
 
-	if (copy_from_user(&r, ur, sizeof(r)))
-		return -EFAULT;
-	cmd = r.command;
 	if (cmd < 2 || cmd > 4)
 		return -EINVAL;
 
-	mask = r.mask & ((1U << ZEN_TOUCH_MAX_SLOTS) - 1);
+	mask = mask_in & ((1U << ZEN_TOUCH_MAX_SLOTS) - 1);
 	if (!mask)
 		mask = 1U << (ZEN_TOUCH_MAX_SLOTS - 1);
 
@@ -160,13 +169,13 @@ static long do_event(struct paradise_touch_req __user *ur)
 		if (cmd == 2) {
 			if (old_mask & bit)
 				continue;
-			zen_t_slot_down(dev, slot, (int)r.x, (int)r.y);
+			zen_t_slot_down(dev, slot, x, y);
 			new_mask |= bit;
 			changed = true;
 		} else if (cmd == 3) {
 			if (!(old_mask & bit))
 				continue;
-			zen_t_slot_move(dev, slot, (int)r.x, (int)r.y);
+			zen_t_slot_move(dev, slot, x, y);
 			changed = true;
 		} else {
 			if (!(old_mask & bit))
@@ -182,6 +191,15 @@ static long do_event(struct paradise_touch_req __user *ur)
 	}
 	mutex_unlock(&g_lock);
 	return 0;
+}
+
+static long do_event(struct paradise_touch_req __user *ur)
+{
+	struct paradise_touch_req r;
+
+	if (copy_from_user(&r, ur, sizeof(r)))
+		return -EFAULT;
+	return zen_touch_event(r.command, (s32)r.x, (s32)r.y, r.mask);
 }
 
 static long do_slot(unsigned int nr, struct paradise_touch_slot_req __user *ur)

