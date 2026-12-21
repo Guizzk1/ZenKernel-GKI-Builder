@@ -29,6 +29,10 @@ on:
         required: false
         type: string
         default: ""
+      paradise:
+        required: false
+        type: string
+        default: "Without Paradise"
     outputs:
       kernel_real:
         value: ${{ jobs.build-gki.outputs.kernel_real }}
@@ -56,6 +60,8 @@ on:
         value: ${{ jobs.build-gki.outputs.artifact_name }}
       rej_count:
         value: ${{ jobs.build-gki.outputs.rej_count }}
+      paradise:
+        value: ${{ jobs.build-gki.outputs.paradise }}
 
 jobs:
   build-gki:
@@ -76,6 +82,7 @@ jobs:
       zip_sha256: ${{ steps.metadata.outputs.zip_sha256 }}
       artifact_name: ${{ steps.metadata.outputs.artifact_name }}
       rej_count: ${{ steps.metadata.outputs.rej_count }}
+      paradise: ${{ steps.metadata.outputs.paradise }}
 
     steps:
       - name: Checkout repository
@@ -161,6 +168,10 @@ jobs:
           kernel_version: ${{ inputs.kernel_version }}
           os_patch_level: ${{ inputs.os_patch_level }}
           sublevel: ${{ steps.kernel-version.outputs.sublevel }}
+
+      - name: Setup Paradise
+        if: ${{ inputs.paradise == 'With Paradise' }}
+        uses: ./.github/actions/paradise
 
       - name: Clean generated kernel flags
         uses: ./.github/actions/clean-kernel-flags
@@ -254,13 +265,18 @@ jobs:
         id: package
         env:
           OS_PATCH_LEVEL: ${{ inputs.os_patch_level }}
+          PARADISE: ${{ inputs.paradise || 'Without Paradise' }}
         shell: bash
         working-directory: ${{ github.workspace }}
         run: |
           set -euo pipefail
 
           susfs_file_version="${SUSFS_VERSION#v}"
-          zip_name="ZenKernel-${KERNEL_REAL}-android12-${OS_PATCH_LEVEL}-KSUN${KSU_VERSION}-SUSFS${susfs_file_version}.zip"
+          zip_suffix=""
+          if [ "$PARADISE" = "With Paradise" ]; then
+            zip_suffix="-Paradise"
+          fi
+          zip_name="ZenKernel-${KERNEL_REAL}-android12-${OS_PATCH_LEVEL}-KSUN${KSU_VERSION}-SUSFS${susfs_file_version}${zip_suffix}.zip"
           zip_path="${GITHUB_WORKSPACE}/${zip_name}"
 
           [ -f "AnyKernel3/Image" ] || {
@@ -297,6 +313,8 @@ jobs:
       - name: Collect build metadata
         id: metadata
         if: ${{ always() }}
+        env:
+          PARADISE: ${{ inputs.paradise || 'Without Paradise' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -320,6 +338,7 @@ jobs:
           output zip_sha256 "${ZIP_SHA256:-}"
           output artifact_name "${ARTIFACT_NAME:-}"
           output rej_count "${REJ_COUNT:-0}"
+          output paradise "${PARADISE:-Without Paradise}"
 
           if [ "${{ job.status }}" = "success" ]; then
             status="✅ Success"
@@ -341,6 +360,7 @@ jobs:
             echo "| SUSFS Version | ${SUSFS_VERSION:-N/A} |"
             echo "| SUSFS Commit | \`${SUSFS_COMMIT:-N/A}\` |"
             echo "| Feature Set | KSUN+SUSFS |"
+            echo "| Paradise | ${PARADISE:-Without Paradise} |"
             echo "| Variant | Normal |"
             echo "| Android Common Kernel Commit | \`${ANDROID_COMMON_COMMIT:-N/A}\` |"
             echo "| AnyKernel Commit | \`${ANYKERNEL_COMMIT:-N/A}\` |"

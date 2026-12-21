@@ -1,0 +1,44 @@
+name: Setup Paradise
+description: Integrate the built-in stealth Paradise port and enable its kernel configs
+
+runs:
+  using: composite
+  steps:
+    - name: Copy Paradise sources
+      shell: bash
+      working-directory: ${{ github.workspace }}/kernel/common
+      run: |
+        set -euo pipefail
+
+        src="${GITHUB_ACTION_PATH}/kernel-common"
+        [ -d "$src/kernel/paradise" ] || {
+          echo "ERROR: Paradise sources not found at $src/kernel/paradise" >&2
+          exit 1
+        }
+        [ -f "$src/include/uapi/linux/paradise_uapi.h" ] || {
+          echo "ERROR: paradise_uapi.h not found under $src" >&2
+          exit 1
+        }
+
+        mkdir -p kernel/paradise include/uapi/linux
+        rm -rf kernel/paradise
+        cp -a "$src/kernel/paradise" kernel/paradise
+        cp -a "$src/include/uapi/linux/paradise_uapi.h" \
+          include/uapi/linux/paradise_uapi.h
+
+        # Built-in on purpose: no Kconfig symbol, no module and no device node.
+        if ! grep -qE '^[[:space:]]*obj-y[[:space:]]*\+=[[:space:]]*paradise/' kernel/Makefile; then
+          printf '\nobj-y += paradise/\n' >> kernel/Makefile
+        fi
+
+        echo "Paradise sources installed in kernel/common:"
+        find kernel/paradise -maxdepth 1 -type f -printf '  %f\n' | sort
+        grep -nE '^[[:space:]]*obj-y[[:space:]]*\+=[[:space:]]*paradise/' kernel/Makefile
+
+    - name: Enable Paradise kernel configs
+      uses: ./.github/actions/set-kernel-config
+      with:
+        config_list: |
+          CONFIG_ARM64_PTR_AUTH=y
+          CONFIG_PERF_EVENTS=y
+          CONFIG_INPUT=y

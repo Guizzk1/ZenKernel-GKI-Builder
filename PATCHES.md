@@ -1,6 +1,7 @@
 # Patches utilizados
 
-Somente KSUN + SUSFS são integrados ao Android 12 / 5.10 LTS.
+KSUN + SUSFS são sempre integrados ao Android 12 / 5.10 LTS. O port stealth do
+Paradise é opcional e só é instalado com **With Paradise**.
 
 ## SUSFS
 
@@ -15,6 +16,43 @@ suas declarações `static` já foram substituídas por `SUSFS_EXPORT` upstream;
 reaplicá-lo no commit `feb0f83b` falhava com `Hunk #1 FAILED at 35`.
 O Kbuild atual também já removeu o bloqueio de configuração durante `mrproper`;
 não é necessário reaplicar a adaptação antiga do WildKernel.
+
+## Paradise (opcional)
+
+Com **With Paradise**, `.github/actions/paradise/action.yml` instala o port
+stealth por cópia direta de arquivos na árvore, sem aplicar um arquivo de
+patch:
+
+- copia `kernel/paradise/` (`Makefile`, `zen_common.h` e os `zen_*.c`) e
+  `include/uapi/linux/paradise_uapi.h` para `kernel/common`;
+- acrescenta `obj-y += paradise/` em `kernel/common/kernel/Makefile` (built-in,
+  sem símbolo de Kconfig);
+- ativa `CONFIG_ARM64_PTR_AUTH=y`, `CONFIG_PERF_EVENTS=y` e `CONFIG_INPUT=y`
+  via `set-kernel-config` (`CONFIG_KPROBES=y` e `CONFIG_KALLSYMS_ALL=y` já
+  estão no `gki_defconfig`).
+
+O padrão do workflow é `Without Paradise`, que não instala nada. Com
+`With Paradise`, o ZIP e o artefato recebem o sufixo `-Paradise`, e o resumo do
+build e as notas de release registram `Paradise: With Paradise` em uma linha
+separada; `Feature Set` permanece `KSUN+SUSFS`.
+
+O port não edita call-sites nem `arch/arm64/mm/fault.c`: o canal e o gyro usam
+kprobes (`__arm64_sys_reboot`, `input_event`), a captura UDP usa kprobe em
+`__udp_enqueue_schedule_skb`, o touch localiza o dispositivo por `input_class`,
+HWBP usa perf breakpoints e memória usa `access_remote_vm`. Não há device node,
+sysfs, proc, logs ou metadata de módulo.
+
+A configuração de ioctls e os layouts públicos ficam em
+`include/uapi/linux/paradise_uapi.h`. O ABI é privado deste port (não é
+compatível em fio com o `.ko` antigo); clientes devem ser recompilados contra
+esse header.
+
+Limitações principais: o overlay MediaTek só expõe `GET_CAPS` (`features = 0` e
+`-EOPNOTSUPP` nas demais operações); PTEBP/clonebp mantêm estado/records mas não
+instalam traps PTE até existir hook em `arch/arm64/mm/fault.c`; SVE não é
+suportado; o ring UDP (~8,55 MB) fica alocado após o primeiro uso; e os records
+densos de HWBP/PTEBP são limitados a 256 por ponto (~212 KB pré-alocados por
+ponto). Detalhes no [README.md](README.md).
 
 ## Compatibilidade das ferramentas de compilação
 

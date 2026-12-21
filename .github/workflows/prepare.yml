@@ -16,6 +16,11 @@ on:
         required: false
         type: string
         default: ""
+      paradise:
+        description: "Paradise stealth port"
+        required: false
+        type: string
+        default: "Without Paradise"
     outputs:
       kernel_real:
         value: ${{ jobs.build.outputs.kernel_real }}
@@ -43,6 +48,8 @@ on:
         value: ${{ jobs.build.outputs.artifact_name }}
       rej_count:
         value: ${{ jobs.build.outputs.rej_count }}
+      paradise:
+        value: ${{ jobs.build.outputs.paradise }}
 
 jobs:
   generate-matrix:
@@ -96,4 +103,5 @@ jobs:
       variant: Normal
       feature_set: KSUN+SUSFS
       susfs_commit: ${{ inputs.susfs_commit }}
+      paradise: ${{ inputs.paradise || 'Without Paradise' }}
     secrets: inherit

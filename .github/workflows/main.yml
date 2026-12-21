@@ -30,6 +30,13 @@ on:
         type: string
         required: false
         default: ""
+      paradise:
+        description: "Paradise stealth port"
+        type: choice
+        options:
+          - Without Paradise
+          - With Paradise
+        default: Without Paradise
 
 jobs:
   build-android12-5-10:
@@ -39,6 +46,7 @@ jobs:
       config_file: .github/config/android12-5.10.json
       feature_set: KSUN+SUSFS
       susfs_commit: ${{ inputs.susfs_commit || '' }}
+      paradise: ${{ inputs.paradise || 'Without Paradise' }}
     secrets: inherit
 
   summary:
@@ -58,6 +66,7 @@ jobs:
           KSU_COMMIT: ${{ needs.build-android12-5-10.outputs.ksu_commit }}
           SUSFS_VERSION: ${{ needs.build-android12-5-10.outputs.susfs_version }}
           SUSFS_COMMIT: ${{ needs.build-android12-5-10.outputs.susfs_commit }}
+          PARADISE: ${{ needs.build-android12-5-10.outputs.paradise }}
           ANDROID_COMMON_COMMIT: ${{ needs.build-android12-5-10.outputs.android_common_commit }}
           ANYKERNEL_COMMIT: ${{ needs.build-android12-5-10.outputs.anykernel_commit }}
           ZIP_NAME: ${{ needs.build-android12-5-10.outputs.zip_name }}
@@ -96,6 +105,7 @@ jobs:
             echo "| SUSFS Version | $(value_or_na "$SUSFS_VERSION") |"
             echo "| SUSFS Commit | \`$(value_or_na "$SUSFS_COMMIT")\` |"
             echo "| Feature Set | KSUN+SUSFS |"
+            echo "| Paradise | ${PARADISE:-Without Paradise} |"
             echo "| Variant | Normal |"
             echo "| Android Common Kernel Commit | \`$(value_or_na "$ANDROID_COMMON_COMMIT")\` |"
             echo "| AnyKernel Commit | \`$(value_or_na "$ANYKERNEL_COMMIT")\` |"
@@ -181,6 +191,7 @@ jobs:
           KSU_COMMIT: ${{ needs.build-android12-5-10.outputs.ksu_commit }}
           SUSFS_VERSION: ${{ needs.build-android12-5-10.outputs.susfs_version }}
           SUSFS_COMMIT: ${{ needs.build-android12-5-10.outputs.susfs_commit }}
+          PARADISE: ${{ needs.build-android12-5-10.outputs.paradise }}
           ANDROID_COMMON_COMMIT: ${{ needs.build-android12-5-10.outputs.android_common_commit }}
           ANYKERNEL_COMMIT: ${{ needs.build-android12-5-10.outputs.anykernel_commit }}
           ZIP_NAME: ${{ needs.build-android12-5-10.outputs.zip_name }}
@@ -194,6 +205,7 @@ jobs:
             echo "- KernelSU Next: $KSU_VERSION ($KSU_TAG, \`$KSU_COMMIT\`)"
             echo "- SUSFS: $SUSFS_VERSION (\`$SUSFS_COMMIT\`)"
             echo "- Feature Set: KSUN+SUSFS"
+            echo "- Paradise: ${PARADISE:-Without Paradise}"
             echo "- Variant: Normal"
             echo "- Android Common Kernel: \`$ANDROID_COMMON_COMMIT\`"
             echo "- AnyKernel: \`$ANYKERNEL_COMMIT\`"
