@@ -22,6 +22,7 @@
 #include <linux/mutex.h>
 #include <linux/spinlock.h>
 #include <linux/thread_info.h>
+#include <linux/string.h>
 #include <asm/ptrace.h>
 #include <uapi/linux/paradise_uapi.h>
 #include "zen_common.h"
@@ -718,6 +719,7 @@ static long do_coords(struct file *file, struct paradise_coord_req __user *ur)
 	u32 total = 0, n = 0, i;
 	u64 newest = 0;
 
+	(void)file;
 	if (copy_from_user(&r, ur, sizeof(r)))
 		return -EFAULT;
 	if (r.kind > 1)

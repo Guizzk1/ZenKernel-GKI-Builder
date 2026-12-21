@@ -11,6 +11,7 @@
  * are captured (READ) or written back (WRITE) on each hit.
  */
 #include <linux/kernel.h>
+#include <linux/err.h>
 #include <linux/slab.h>
 #include <linux/mm.h>
 #include <linux/sched.h>
@@ -23,6 +24,7 @@
 #include <linux/spinlock.h>
 #include <linux/rcupdate.h>
 #include <linux/thread_info.h>
+#include <linux/string.h>
 #include <linux/hw_breakpoint.h>
 #include <linux/perf_event.h>
 #include <asm/ptrace.h>

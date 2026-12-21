@@ -13,6 +13,7 @@
  * no vermagic and no __this_module.  Neutral zen_* symbol prefix.
  */
 #include <linux/kernel.h>
+#include <linux/err.h>
 #include <linux/init.h>
 #include <linux/fs.h>
 #include <linux/file.h>
@@ -36,17 +37,6 @@
 #define ZEN_MG1 0x5a454e31U	/* "ZEN1" */
 #define ZEN_MG2 0x5a454e32U	/* "ZEN2" */
 #define ZEN_CMD 0x5a430001U
-
-long zen_proc_ioctl(struct file *, unsigned int, unsigned long);
-long zen_tls_ioctl(struct file *, unsigned int, unsigned long);
-long zen_hwbp_ioctl(struct file *, unsigned int, unsigned long);
-long zen_ptebp_ioctl(struct file *, unsigned int, unsigned long);
-long zen_ipi_ioctl(struct file *, unsigned int, unsigned long);
-long zen_udp_ioctl(struct file *, unsigned int, unsigned long);
-long zen_touch_ioctl(struct file *, unsigned int, unsigned long);
-long zen_gyro_ioctl(struct file *, unsigned int, unsigned long);
-long zen_mtk_ovl_ioctl(struct file *, unsigned int, unsigned long);
-void zen_ipi_init(void);
 
 struct zen_conn *zen_conn(struct file *f)
 {
@@ -230,9 +220,6 @@ static struct kprobe zen_reboot_kp = {
 	.symbol_name	= "__arm64_sys_reboot",
 	.pre_handler	= zen_reboot_pre,
 };
-
-int zen_udp_init(void);
-int zen_gyro_init(void);
 
 static int __init zen_init(void)
 {

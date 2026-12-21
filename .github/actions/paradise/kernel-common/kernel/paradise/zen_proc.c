@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* zen_proc.c - process/module/memory helpers (access_remote_vm based) */
 #include <linux/kernel.h>
+#include <linux/err.h>
 #include <linux/limits.h>
 #include <linux/sched.h>
 #include <linux/sched/task.h>

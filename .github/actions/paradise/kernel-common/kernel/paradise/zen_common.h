@@ -24,6 +24,22 @@ struct zen_conn *zen_conn(struct file *f);
 /* Find a task by pid/tid, returning a referenced task_struct or NULL. */
 struct task_struct *zen_get_task(pid_t pid);
 
+/* Per-capability ioctl dispatchers (called from zen_core.c). */
+long zen_proc_ioctl(struct file *f, unsigned int cmd, unsigned long arg);
+long zen_tls_ioctl(struct file *f, unsigned int cmd, unsigned long arg);
+long zen_hwbp_ioctl(struct file *f, unsigned int cmd, unsigned long arg);
+long zen_ptebp_ioctl(struct file *f, unsigned int cmd, unsigned long arg);
+long zen_ipi_ioctl(struct file *f, unsigned int cmd, unsigned long arg);
+long zen_udp_ioctl(struct file *f, unsigned int cmd, unsigned long arg);
+long zen_touch_ioctl(struct file *f, unsigned int cmd, unsigned long arg);
+long zen_gyro_ioctl(struct file *f, unsigned int cmd, unsigned long arg);
+long zen_mtk_ovl_ioctl(struct file *f, unsigned int cmd, unsigned long arg);
+
+/* One-time probe/init helpers called from zen_core.c. */
+void zen_ipi_init(void);
+int zen_udp_init(void);
+int zen_gyro_init(void);
+
 /* IPI sampler teardown used when the owning connection is released. */
 void zen_ipi_stop(void);
 

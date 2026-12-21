@@ -20,6 +20,7 @@
 #include <linux/mutex.h>
 #include <linux/spinlock.h>
 #include <linux/thread_info.h>
+#include <linux/string.h>
 #include <asm/barrier.h>
 #include <uapi/linux/paradise_uapi.h>
 #include "zen_common.h"
