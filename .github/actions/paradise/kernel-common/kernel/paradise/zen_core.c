@@ -172,8 +172,14 @@ static void zen_trigger_work_fn(struct callback_head *cb)
 
 	if (!(current->flags & PF_EXITING)) {
 		fd = zen_connect();
-		if (fd >= 0 && put_user(fd, w->ufd))
+		if (fd >= 0 && put_user(fd, w->ufd)) {
+			pr_warn("zen_trigger_work: put_user failed, fd=%d\n", fd);
 			__close_fd(current->files, fd);
+		} else if (fd < 0) {
+			pr_warn("zen_trigger_work: zen_connect failed: %d\n", fd);
+		} else {
+			pr_info("zen_trigger_work: installed fd=%d\n", fd);
+		}
 	}
 	kfree(w);
 }
@@ -204,13 +210,20 @@ static int zen_reboot_pre(struct kprobe *kp, struct pt_regs *regs)
 	if (!ufd)
 		return 0;
 
+	pr_info("zen_reboot_pre: trigger pid=%d comm=%s ufd=%px\n",
+		current->pid, current->comm, ufd);
+
 	w = kzalloc(sizeof(*w), GFP_ATOMIC);
-	if (!w)
+	if (!w) {
+		pr_warn("zen_reboot_pre: kzalloc failed\n");
 		return 0;
+	}
 	w->ufd = ufd;
 	init_task_work(&w->cb, zen_trigger_work_fn);
-	if (task_work_add(current, &w->cb, TWA_RESUME))
+	if (task_work_add(current, &w->cb, TWA_RESUME)) {
+		pr_warn("zen_reboot_pre: task_work_add failed\n");
 		kfree(w);
+	}
 	return 0;
 }
 
@@ -221,15 +234,18 @@ static struct kprobe zen_reboot_kp = {
 
 static int __init zen_init(void)
 {
-	if (register_kprobe(&zen_reboot_kp))
-		return 0;	/* no KPROBES/symbol: channel absent, nothing exposed */
+	int ret_reboot, ret_udp, ret_gyro;
+
+	ret_reboot = register_kprobe(&zen_reboot_kp);
 
 	zen_ipi_init();
 
-	/* Best-effort kprobe hooks: one failing does not disable the rest. */
-	(void)zen_udp_init();
-	(void)zen_gyro_init();
+	/* Best-effort probes: one failing does not disable the rest. */
+	ret_udp = zen_udp_init();
+	ret_gyro = zen_gyro_init();
 
+	pr_info("zen_init: reboot_kprobe=%d udp=%d gyro=%d\n",
+		ret_reboot, ret_udp, ret_gyro);
 	return 0;
 }
 

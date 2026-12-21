@@ -23,6 +23,8 @@
 #include <linux/uaccess.h>
 #include <linux/kprobes.h>
 #include <linux/mutex.h>
+#include <linux/atomic.h>
+#include <linux/sched.h>
 #include <asm/barrier.h>
 #include <asm/ptrace.h>
 #include <uapi/linux/paradise_uapi.h>
@@ -46,6 +48,13 @@ static struct kprobe g_kp = {
 	.symbol_name = "__arm64_sys_sendto",
 	.pre_handler = NULL,
 };
+
+/* Temporary diagnostics (rate-limited) to trace the gyro hook path. */
+static atomic_t g_dbg_calls = ATOMIC_INIT(0);
+static atomic_t g_dbg_candidates = ATOMIC_INIT(0);
+static atomic_t g_dbg_matches = ATOMIC_INIT(0);
+static atomic_t g_dbg_errors = ATOMIC_INIT(0);
+static atomic_t g_dbg_sets = ATOMIC_INIT(0);
 
 /* IEEE-754 binary32 addition using integer math only (kprobe-safe). */
 static u32 zen_fadd_bits(u32 a, u32 b)
@@ -210,15 +219,34 @@ static int zen_gyro_pre(struct kprobe *kp, struct pt_regs *regs)
 	len = uregs->regs[2];
 	if (!ubuf || !len || len > ZEN_GYRO_MAX_LEN)
 		return 0;
+
+	if (atomic_inc_return(&g_dbg_calls) <= 8) {
+		u32 first_type = 0;
+		int cerr = -EINVAL;
+
+		if (len >= ZEN_GYRO_TYPE_OFF + sizeof(first_type))
+			cerr = copy_from_user_nofault(&first_type,
+						      ubuf + ZEN_GYRO_TYPE_OFF,
+						      sizeof(first_type));
+		pr_info("zen_gyro_pre: call comm=%s len=%llu buf=%px type0=%u err=%d\n",
+			current->comm, len, ubuf, first_type, cerr);
+	}
 	if (len % ZEN_GYRO_RECORD_SIZE)
 		return 0;
+	if (atomic_inc_return(&g_dbg_candidates) <= 8)
+		pr_info("zen_gyro_pre: candidate comm=%s len=%llu buf=%px\n",
+			current->comm, len, ubuf);
 
 	for (off = 0; off < len; off += ZEN_GYRO_RECORD_SIZE) {
 		u8 rec[ZEN_GYRO_RECORD_SIZE];
-		u32 type, v;
+		u32 type, v, oldx, oldy, newx, newy;
 
-		if (copy_from_user_nofault(rec, ubuf + off, sizeof(rec)))
+		if (copy_from_user_nofault(rec, ubuf + off, sizeof(rec))) {
+			if (atomic_inc_return(&g_dbg_errors) <= 8)
+				pr_info("zen_gyro_pre: copy_from failed off=%llu len=%llu\n",
+					off, len);
 			break;
+		}
 		memcpy(&type, rec + ZEN_GYRO_TYPE_OFF, sizeof(type));
 		if (!((type == ZEN_SENSOR_GYRO &&
 		       (mask & PARADISE_GYRO_MASK_GYRO)) ||
@@ -227,14 +255,25 @@ static int zen_gyro_pre(struct kprobe *kp, struct pt_regs *regs)
 			continue;
 
 		memcpy(&v, rec + ZEN_GYRO_X_OFF, sizeof(v));
-		v = zen_fadd_bits(v, xb);
-		memcpy(rec + ZEN_GYRO_X_OFF, &v, sizeof(v));
+		oldx = v;
+		newx = zen_fadd_bits(v, xb);
+		memcpy(rec + ZEN_GYRO_X_OFF, &newx, sizeof(newx));
 		memcpy(&v, rec + ZEN_GYRO_Y_OFF, sizeof(v));
-		v = zen_fadd_bits(v, yb);
-		memcpy(rec + ZEN_GYRO_Y_OFF, &v, sizeof(v));
+		oldy = v;
+		newy = zen_fadd_bits(v, yb);
+		memcpy(rec + ZEN_GYRO_Y_OFF, &newy, sizeof(newy));
 
-		if (copy_to_user_nofault(ubuf + off, rec, sizeof(rec)))
+		if (atomic_inc_return(&g_dbg_matches) <= 12)
+			pr_info("zen_gyro_pre: hit comm=%s type=%u x=%08x->%08x y=%08x->%08x mask=%x xf=%08x yf=%08x\n",
+				current->comm, type, oldx, newx, oldy, newy,
+				mask, xb, yb);
+
+		if (copy_to_user_nofault(ubuf + off, rec, sizeof(rec))) {
+			if (atomic_inc_return(&g_dbg_errors) <= 8)
+				pr_info("zen_gyro_pre: copy_to failed off=%llu len=%llu\n",
+					off, len);
 			break;
+		}
 	}
 	return 0;
 }
@@ -246,15 +285,22 @@ int zen_gyro_init(void)
 	g_kp.pre_handler = zen_gyro_pre;
 	ret = register_kprobe(&g_kp);
 	g_probe_ok = (ret == 0);
+	pr_info("zen_gyro_init: register_kprobe(%s)=%d\n",
+		g_kp.symbol_name, ret);
 	return ret;
 }
 
 int zen_gyro_set(u32 xf, u32 yf, u32 type_mask, u32 enable)
 {
 	u32 mask;
+	bool probe_ok = READ_ONCE(g_probe_ok);
+
+	if (atomic_inc_return(&g_dbg_sets) <= 16 || (enable && !probe_ok))
+		pr_info("zen_gyro_set: probe_ok=%d enable=%u mask=%u xf=%08x yf=%08x\n",
+			probe_ok, enable, type_mask, xf, yf);
 
 	mutex_lock(&g_lock);
-	if (enable && !READ_ONCE(g_probe_ok)) {
+	if (enable && !probe_ok) {
 		mutex_unlock(&g_lock);
 		return -EOPNOTSUPP;
 	}
