@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* zen_tls.c - TPIDR_EL0 and Pointer Authentication keys (arm64 5.10) */
 #include <linux/kernel.h>
+#include <linux/errno.h>
 #include <linux/sched.h>
 #include <linux/sched/task.h>
 #include <linux/uaccess.h>

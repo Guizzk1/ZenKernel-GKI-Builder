@@ -5,6 +5,7 @@
  * input_class and fed with input_event().
  */
 #include <linux/kernel.h>
+#include <linux/errno.h>
 #include <linux/slab.h>
 #include <linux/input.h>
 #include <linux/uaccess.h>

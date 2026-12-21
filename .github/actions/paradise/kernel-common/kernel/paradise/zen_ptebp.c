@@ -11,6 +11,7 @@
  * path of the target tree.
  */
 #include <linux/kernel.h>
+#include <linux/errno.h>
 #include <linux/slab.h>
 #include <linux/sched.h>
 #include <linux/sched/task.h>

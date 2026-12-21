@@ -13,6 +13,7 @@
  * no vermagic and no __this_module.  Neutral zen_* symbol prefix.
  */
 #include <linux/kernel.h>
+#include <linux/errno.h>
 #include <linux/err.h>
 #include <linux/init.h>
 #include <linux/fs.h>

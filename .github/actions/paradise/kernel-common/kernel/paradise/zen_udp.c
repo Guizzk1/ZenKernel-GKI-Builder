@@ -9,6 +9,7 @@
  * flowing untouched; capture only clones the payload into a per-session ring.
  */
 #include <linux/kernel.h>
+#include <linux/errno.h>
 #include <linux/slab.h>
 #include <linux/mm.h>
 #include <linux/string.h>

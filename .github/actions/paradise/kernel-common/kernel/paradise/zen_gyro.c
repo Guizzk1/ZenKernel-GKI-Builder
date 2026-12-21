@@ -5,6 +5,7 @@
  * before the input core processes it.
  */
 #include <linux/kernel.h>
+#include <linux/errno.h>
 #include <linux/limits.h>
 #include <linux/input.h>
 #include <linux/string.h>

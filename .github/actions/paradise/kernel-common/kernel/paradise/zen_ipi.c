@@ -6,6 +6,7 @@
  * callback can run from hardirq context and naturally coalesces triggers.
  */
 #include <linux/kernel.h>
+#include <linux/errno.h>
 #include <linux/slab.h>
 #include <linux/mm.h>
 #include <linux/sched.h>

@@ -11,6 +11,7 @@
  * are captured (READ) or written back (WRITE) on each hit.
  */
 #include <linux/kernel.h>
+#include <linux/errno.h>
 #include <linux/err.h>
 #include <linux/slab.h>
 #include <linux/mm.h>
