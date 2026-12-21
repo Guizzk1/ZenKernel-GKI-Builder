@@ -299,6 +299,10 @@ static long compat_bp_set(struct file *file, unsigned long arg,
 
 	if (copy_from_user(&cfg, (void __user *)arg, sizeof(cfg)))
 		return -EFAULT;
+	pr_info("zen_compat_bp: tgid=%d points=%u ptebp=%d clone=%d first=%llx t=%u l=%u s=%u\n",
+		(s32)cfg.tgid, cfg.point_count, is_ptebp, clone,
+		cfg.points[0].address, cfg.points[0].type,
+		cfg.points[0].length, cfg.points[0].scope);
 	if ((s32)cfg.tgid < 1)
 		return -EINVAL;
 	if (cfg.point_count < 1 ||

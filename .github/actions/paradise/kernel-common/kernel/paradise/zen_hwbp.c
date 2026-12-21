@@ -26,9 +26,11 @@
 #include <linux/rcupdate.h>
 #include <linux/thread_info.h>
 #include <linux/string.h>
+#include <linux/atomic.h>
 #include <linux/hw_breakpoint.h>
 #include <linux/perf_event.h>
 #include <asm/ptrace.h>
+#include <linux/ptrace.h>
 #include <uapi/linux/paradise_uapi.h>
 #include "zen_common.h"
 
@@ -53,6 +55,7 @@ struct zen_hwbp_point {
 static struct zen_hwbp_point g_hwbp[PARADISE_BP_MAX_POINTS];
 static u32 g_hwbp_count;
 static s32 g_hwbp_tgid;
+static atomic_t g_hwbp_hit_log = ATOMIC_INIT(0);
 static DEFINE_MUTEX(g_hwbp_lock);
 static DEFINE_SPINLOCK(g_hwbp_data_lock);
 
@@ -406,6 +409,11 @@ static void zen_hwbp_trigger(struct perf_event *event,
 	if (!regs || !user_mode(regs))
 		return;
 
+	if (atomic_inc_return(&g_hwbp_hit_log) <= 16)
+		pr_info("zen_hwbp: hit pid=%d pc=%llx exec=%d\n",
+			task_tgid_nr(current), instruction_pointer(regs),
+			event->attr.bp_type == HW_BREAKPOINT_X);
+
 	if (p) {
 		pc = instruction_pointer(regs);
 		spin_lock_irqsave(&g_hwbp_data_lock, flags);
@@ -568,6 +576,10 @@ int zen_hwbp_set(struct zen_conn *c, struct paradise_bp_set_req *req)
 	s32 tgid;
 	int err = 0;
 
+	pr_info("zen_hwbp_set: pid=%d points=%u first=%llx type=%u len=%u scope=%u\n",
+		c->target_pid, req->point_count, req->points[0].address,
+		req->points[0].type, req->points[0].length,
+		req->points[0].scope);
 	if (req->point_count < 1 || req->point_count > PARADISE_BP_MAX_POINTS)
 		return -EINVAL;
 	for (i = 0; i < req->point_count; i++) {
@@ -662,6 +674,7 @@ int zen_hwbp_set(struct zen_conn *c, struct paradise_bp_set_req *req)
 		}
 		if (err)
 			break;
+		pr_info("zen_hwbp_set: point%u events=%u\n", i, p->n_events);
 	}
 
 	if (err) {
@@ -669,8 +682,11 @@ int zen_hwbp_set(struct zen_conn *c, struct paradise_bp_set_req *req)
 	} else {
 		g_hwbp_count = req->point_count;
 		g_hwbp_tgid = tgid;
+		atomic_set(&g_hwbp_hit_log, 0);
 	}
 	mutex_unlock(&g_hwbp_lock);
+	pr_info("zen_hwbp_set: result=%d tgid=%d threads=%u\n",
+		err, tgid, nthreads);
 
 	zen_hwbp_put_threads(threads, nthreads);
 	put_task_struct(leader);
