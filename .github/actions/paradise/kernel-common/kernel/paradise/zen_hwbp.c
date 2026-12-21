@@ -34,9 +34,11 @@
 
 #ifdef CONFIG_ARM64
 #include <asm/hw_breakpoint.h>
+#include <asm/debug-monitors.h>
 #include <asm/fpsimd.h>
 #include <asm/cpufeature.h>
 #include <asm/processor.h>
+#include <asm/barrier.h>
 #endif
 
 struct zen_hwbp_point {
@@ -221,6 +223,175 @@ static void zen_hwbp_apply_mask(struct paradise_bp_record *r,
 	}
 }
 
+#ifdef CONFIG_ARM64
+/*
+ * Direct debug-register access, mirroring arch/arm64/kernel/hw_breakpoint.c.
+ * Linux only runs its single-step dance in breakpoint_handler()/
+ * watchpoint_handler() when the default perf overflow handler is installed.
+ * With our custom overflow handler, the debug exception would return to the
+ * same user PC and the instruction breakpoint (or watchpoint) would re-fire
+ * forever.  Reproduce the kernel's EL0 disable/single-step logic here so the
+ * traced instruction executes natively once and reinstall_suspended_bps()
+ * re-enables the debug registers on the single-step exception.
+ */
+#define ZEN_READ_WB_REG_CASE(OFF, N, REG, VAL)	\
+	case (OFF + N):				\
+		AARCH64_DBG_READ(N, REG, VAL);	\
+		break
+
+#define ZEN_WRITE_WB_REG_CASE(OFF, N, REG, VAL)	\
+	case (OFF + N):				\
+		AARCH64_DBG_WRITE(N, REG, VAL);	\
+		break
+
+#define ZEN_GEN_READ_WB_REG_CASES(OFF, REG, VAL)	\
+	ZEN_READ_WB_REG_CASE(OFF,  0, REG, VAL);	\
+	ZEN_READ_WB_REG_CASE(OFF,  1, REG, VAL);	\
+	ZEN_READ_WB_REG_CASE(OFF,  2, REG, VAL);	\
+	ZEN_READ_WB_REG_CASE(OFF,  3, REG, VAL);	\
+	ZEN_READ_WB_REG_CASE(OFF,  4, REG, VAL);	\
+	ZEN_READ_WB_REG_CASE(OFF,  5, REG, VAL);	\
+	ZEN_READ_WB_REG_CASE(OFF,  6, REG, VAL);	\
+	ZEN_READ_WB_REG_CASE(OFF,  7, REG, VAL);	\
+	ZEN_READ_WB_REG_CASE(OFF,  8, REG, VAL);	\
+	ZEN_READ_WB_REG_CASE(OFF,  9, REG, VAL);	\
+	ZEN_READ_WB_REG_CASE(OFF, 10, REG, VAL);	\
+	ZEN_READ_WB_REG_CASE(OFF, 11, REG, VAL);	\
+	ZEN_READ_WB_REG_CASE(OFF, 12, REG, VAL);	\
+	ZEN_READ_WB_REG_CASE(OFF, 13, REG, VAL);	\
+	ZEN_READ_WB_REG_CASE(OFF, 14, REG, VAL);	\
+	ZEN_READ_WB_REG_CASE(OFF, 15, REG, VAL)
+
+#define ZEN_GEN_WRITE_WB_REG_CASES(OFF, REG, VAL)	\
+	ZEN_WRITE_WB_REG_CASE(OFF,  0, REG, VAL);	\
+	ZEN_WRITE_WB_REG_CASE(OFF,  1, REG, VAL);	\
+	ZEN_WRITE_WB_REG_CASE(OFF,  2, REG, VAL);	\
+	ZEN_WRITE_WB_REG_CASE(OFF,  3, REG, VAL);	\
+	ZEN_WRITE_WB_REG_CASE(OFF,  4, REG, VAL);	\
+	ZEN_WRITE_WB_REG_CASE(OFF,  5, REG, VAL);	\
+	ZEN_WRITE_WB_REG_CASE(OFF,  6, REG, VAL);	\
+	ZEN_WRITE_WB_REG_CASE(OFF,  7, REG, VAL);	\
+	ZEN_WRITE_WB_REG_CASE(OFF,  8, REG, VAL);	\
+	ZEN_WRITE_WB_REG_CASE(OFF,  9, REG, VAL);	\
+	ZEN_WRITE_WB_REG_CASE(OFF, 10, REG, VAL);	\
+	ZEN_WRITE_WB_REG_CASE(OFF, 11, REG, VAL);	\
+	ZEN_WRITE_WB_REG_CASE(OFF, 12, REG, VAL);	\
+	ZEN_WRITE_WB_REG_CASE(OFF, 13, REG, VAL);	\
+	ZEN_WRITE_WB_REG_CASE(OFF, 14, REG, VAL);	\
+	ZEN_WRITE_WB_REG_CASE(OFF, 15, REG, VAL)
+
+static u64 zen_read_wb_reg(int reg, int n)
+{
+	u64 val = 0;
+
+	switch (reg + n) {
+	ZEN_GEN_READ_WB_REG_CASES(AARCH64_DBG_REG_BVR,
+				  AARCH64_DBG_REG_NAME_BVR, val);
+	ZEN_GEN_READ_WB_REG_CASES(AARCH64_DBG_REG_BCR,
+				  AARCH64_DBG_REG_NAME_BCR, val);
+	ZEN_GEN_READ_WB_REG_CASES(AARCH64_DBG_REG_WVR,
+				  AARCH64_DBG_REG_NAME_WVR, val);
+	ZEN_GEN_READ_WB_REG_CASES(AARCH64_DBG_REG_WCR,
+				  AARCH64_DBG_REG_NAME_WCR, val);
+	default:
+		break;
+	}
+
+	return val;
+}
+
+static void zen_write_wb_reg(int reg, int n, u64 val)
+{
+	switch (reg + n) {
+	ZEN_GEN_WRITE_WB_REG_CASES(AARCH64_DBG_REG_BVR,
+				   AARCH64_DBG_REG_NAME_BVR, val);
+	ZEN_GEN_WRITE_WB_REG_CASES(AARCH64_DBG_REG_BCR,
+				   AARCH64_DBG_REG_NAME_BCR, val);
+	ZEN_GEN_WRITE_WB_REG_CASES(AARCH64_DBG_REG_WVR,
+				   AARCH64_DBG_REG_NAME_WVR, val);
+	ZEN_GEN_WRITE_WB_REG_CASES(AARCH64_DBG_REG_WCR,
+				   AARCH64_DBG_REG_NAME_WCR, val);
+	default:
+		break;
+	}
+	isb();
+}
+
+static void zen_toggle_el0_regs(int reg, bool enable)
+{
+	int i, max;
+
+	if (reg == AARCH64_DBG_REG_BCR)
+		max = get_num_brps();
+	else if (reg == AARCH64_DBG_REG_WCR)
+		max = get_num_wrps();
+	else
+		return;
+	if (max > 16)
+		max = 16;
+
+	for (i = 0; i < max; i++) {
+		u32 ctrl = (u32)zen_read_wb_reg(reg, i);
+
+		/*
+		 * Only toggle enabled EL0 points.  In a DBGBCR/DBGWCR
+		 * value, bits [2:1] hold the privilege (2 = EL0) and
+		 * bit 0 is the enable bit.
+		 */
+		if (!(ctrl & 0x1))
+			continue;
+		if (((ctrl >> 1) & 0x3) != AARCH64_BREAKPOINT_EL0)
+			continue;
+		if (enable)
+			ctrl |= 0x1;
+		else
+			ctrl &= ~0x1;
+		zen_write_wb_reg(reg, i, ctrl);
+	}
+}
+
+static void zen_hwbp_single_step(struct perf_event *event,
+				 struct pt_regs *regs)
+{
+	struct debug_info *debug_info = &current->thread.debug;
+	bool is_exec = (event->attr.bp_type == HW_BREAKPOINT_X);
+
+	if (!user_mode(regs))
+		return;
+
+	if (is_exec) {
+		/* Another event matched in this same exception. */
+		if (debug_info->bps_disabled)
+			return;
+		debug_info->bps_disabled = 1;
+		zen_toggle_el0_regs(AARCH64_DBG_REG_BCR, false);
+
+		/* If we're already stepping a watchpoint, just return. */
+		if (debug_info->wps_disabled)
+			return;
+	} else {
+		if (debug_info->wps_disabled)
+			return;
+		debug_info->wps_disabled = 1;
+		zen_toggle_el0_regs(AARCH64_DBG_REG_WCR, false);
+
+		/* If we're already stepping a breakpoint, just return. */
+		if (debug_info->bps_disabled)
+			return;
+	}
+
+	if (test_thread_flag(TIF_SINGLESTEP))
+		debug_info->suspended_step = 1;
+	else
+		user_enable_single_step(current);
+}
+#else
+static void zen_hwbp_single_step(struct perf_event *event,
+				 struct pt_regs *regs)
+{
+}
+#endif
+
 /* Perf breakpoint overflow handler: runs in the context of the hitting task. */
 static void zen_hwbp_trigger(struct perf_event *event,
 			     struct perf_sample_data *data,
@@ -232,40 +403,41 @@ static void zen_hwbp_trigger(struct perf_event *event,
 	unsigned long flags;
 	u32 count, i, slot;
 
-	if (!p || !regs || !user_mode(regs))
+	if (!regs || !user_mode(regs))
 		return;
 
-	pc = instruction_pointer(regs);
-	spin_lock_irqsave(&g_hwbp_data_lock, flags);
-	if (!p->configured || !p->rec) {
+	if (p) {
+		pc = instruction_pointer(regs);
+		spin_lock_irqsave(&g_hwbp_data_lock, flags);
+		if (p->configured && p->rec) {
+			count = min_t(u32, p->count, PARADISE_BP_MAX_RECORDS);
+			for (i = 0; i < count; i++) {
+				if (p->rec[i].pc == pc) {
+					r = &p->rec[i];
+					break;
+				}
+			}
+			if (!r && count < PARADISE_BP_MAX_RECORDS) {
+				slot = count;
+				r = &p->rec[slot];
+				memset(r, 0, sizeof(*r));
+				zen_hwbp_default_mask(r);
+				r->pc = pc;
+				p->count = slot + 1;
+			}
+			if (r) {
+				r->hit_count++;
+				zen_hwbp_apply_mask(r, regs);
+			}
+		}
 		spin_unlock_irqrestore(&g_hwbp_data_lock, flags);
-		return;
 	}
 
-	count = min_t(u32, p->count, PARADISE_BP_MAX_RECORDS);
-	for (i = 0; i < count; i++) {
-		if (p->rec[i].pc == pc) {
-			r = &p->rec[i];
-			break;
-		}
-	}
-	if (!r) {
-		/* Full: ignore new PCs, as the original module does. */
-		if (count >= PARADISE_BP_MAX_RECORDS) {
-			spin_unlock_irqrestore(&g_hwbp_data_lock, flags);
-			return;
-		}
-		slot = count;
-		r = &p->rec[slot];
-		memset(r, 0, sizeof(*r));
-		zen_hwbp_default_mask(r);
-		r->pc = pc;
-		p->count = slot + 1;
-	}
-
-	r->hit_count++;
-	zen_hwbp_apply_mask(r, regs);
-	spin_unlock_irqrestore(&g_hwbp_data_lock, flags);
+	/*
+	 * Even if the point is being torn down, step past this exception so
+	 * the faulting user instruction can make progress.
+	 */
+	zen_hwbp_single_step(event, regs);
 }
 
 static int zen_hwbp_collect_threads(struct task_struct *anchor,
