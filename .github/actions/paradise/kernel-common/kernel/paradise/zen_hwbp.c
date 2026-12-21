@@ -18,6 +18,7 @@
 #include <linux/sched.h>
 #include <linux/sched/signal.h>
 #include <linux/sched/task.h>
+#include <linux/sched/task_stack.h>
 #include <linux/pid.h>
 #include <linux/fs.h>
 #include <linux/uaccess.h>
@@ -30,7 +31,6 @@
 #include <linux/hw_breakpoint.h>
 #include <linux/perf_event.h>
 #include <asm/ptrace.h>
-#include <linux/ptrace.h>
 #include <uapi/linux/paradise_uapi.h>
 #include "zen_common.h"
 
@@ -353,6 +353,16 @@ static void zen_toggle_el0_regs(int reg, bool enable)
 	}
 }
 
+/* Same effect as user_enable_single_step(current), open-coded to avoid
+ * depending on header ordering for the arch_has_single_step() declaration. */
+static void zen_hwbp_enable_single_step(struct task_struct *task)
+{
+	struct thread_info *ti = task_thread_info(task);
+
+	if (!test_and_set_ti_thread_flag(ti, TIF_SINGLESTEP))
+		task_pt_regs(task)->pstate |= DBG_SPSR_SS;
+}
+
 static void zen_hwbp_single_step(struct perf_event *event,
 				 struct pt_regs *regs)
 {
@@ -386,7 +396,7 @@ static void zen_hwbp_single_step(struct perf_event *event,
 	if (test_thread_flag(TIF_SINGLESTEP))
 		debug_info->suspended_step = 1;
 	else
-		user_enable_single_step(current);
+		zen_hwbp_enable_single_step(current);
 }
 #else
 static void zen_hwbp_single_step(struct perf_event *event,
@@ -411,7 +421,8 @@ static void zen_hwbp_trigger(struct perf_event *event,
 
 	if (atomic_inc_return(&g_hwbp_hit_log) <= 16)
 		pr_info("zen_hwbp: hit pid=%d pc=%llx exec=%d\n",
-			task_tgid_nr(current), instruction_pointer(regs),
+			task_tgid_nr(current),
+			(unsigned long long)instruction_pointer(regs),
 			event->attr.bp_type == HW_BREAKPOINT_X);
 
 	if (p) {
