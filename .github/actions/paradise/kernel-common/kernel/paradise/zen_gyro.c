@@ -62,7 +62,7 @@ static void zen_g_find(void)
 
 	if (g_dev)
 		return;
-	d = class_find_device(input_class, NULL, NULL, zen_g_match);
+	d = class_find_device(&input_class, NULL, NULL, zen_g_match);
 	if (d) {
 		/* Keep the device reference for the lifetime of the built-in. */
 		g_dev = to_input_dev(d);
